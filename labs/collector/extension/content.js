@@ -15,7 +15,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.18</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.19</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -185,6 +185,25 @@
   const bulkPicker=new XIFBulkPicker({root,groups:()=>[...groups.values()].filter(visible),message,toast,copied:markCopied,busy:()=>collecting,setBusy:value=>{collecting=value;},helper:helperHelp,stitch:openStitch});
   chrome.runtime.onMessage.addListener((msg,sender)=>{if(sender.id===chrome.runtime.id&&msg.type==='bulk-copy-progress')bulkPicker.progress(msg);});
   function button(label, className, title) { const b = document.createElement('button'); b.className = className; b.textContent = label; if (title) b.title = title; return b; }
+  let seenReady=false,skipSeen=false,seenGeneration=0,seenKeys=new Set(),seenPending=new Set(),seenDwell=new Map(),seenFlushTimer;
+  const seenSkipped=new Set(),seenToggle=button('未开启','seen-toggle'),seenClear=button('清空已看记录','seen-clear');
+  $('.tools').append(seenToggle,seenClear);
+  function paintSeen(){seenToggle.textContent=skipSeen?'已开启':'未开启';seenToggle.setAttribute('aria-pressed',String(skipSeen));seenClear.textContent='清空已看记录（'+seenKeys.size+'）';}
+  function applySeen(value){const next=XIFSeen.state(value);if(next.generation!==seenGeneration){seenPending.clear();seenDwell.clear();clearTimeout(seenFlushTimer);seenFlushTimer=null;seenGeneration=next.generation;}skipSeen=next.enabled;seenKeys=new Set([...next.keys,...seenPending]);seenReady=true;paintSeen();scheduleScan();}
+  message({action:'seen-status'}).then(applySeen).catch(e=>{seenReady=true;toast('浏览去重记录读取失败：'+e.message);scheduleScan();});
+  chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[XIFSeen.KEY])applySeen(changes[XIFSeen.KEY].newValue);});
+  seenToggle.onclick=async()=>{seenToggle.disabled=true;try{applySeen(await message({action:'seen-toggle',enabled:!skipSeen}));toast(skipSeen?'已开启：后续重复图片自动略过，当前卡片保留':'已关闭：后续正常显示图片');}catch(e){toast(e.message);}finally{seenToggle.disabled=false;}};
+  seenClear.onclick=async()=>{if(!confirm('清空已看图片记录？不影响点赞、本地收藏或云盘图片。'))return;seenClear.disabled=true;try{clearTimeout(seenFlushTimer);seenPending.clear();seenDwell.clear();applySeen(await message({action:'seen-clear'}));seenSkipped.clear();updateCount();toast('已清空浏览记录，收藏和云盘图片保留');}catch(e){toast(e.message);}finally{seenClear.disabled=false;}};
+  async function flushSeen(){clearTimeout(seenFlushTimer);seenFlushTimer=null;if(!seenPending.size)return;const keys=[...seenPending].slice(0,80),generation=seenGeneration;try{await message({action:'seen-mark',keys,generation});if(generation===seenGeneration)for(const key of keys)seenPending.delete(key);}catch(e){toast('浏览记录未保存：'+e.message);}if(seenPending.size)seenFlushTimer=setTimeout(flushSeen,1500);}
+  function recordSeen(im,at,active){if(!im||im.type==='video')return;const key=XIF.photoKey(im.url);active.add(key);if(!seenDwell.has(key))seenDwell.set(key,at);if(at-seenDwell.get(key)>=1000&&!seenKeys.has(key)){seenKeys.add(key);seenPending.add(key);paintSeen();if(!seenFlushTimer)seenFlushTimer=setTimeout(()=>{seenFlushTimer=null;flushSeen();},500);}}
+  setInterval(()=>{
+    if(!skipSeen||!open||document.hidden||!document.hasFocus()||($('.panel').inert&&!viewGroup)){seenDwell.clear();return;}
+    const at=Date.now(),active=new Set();
+    if(viewGroup){const img=$('.viewstage img');if(img.complete&&img.naturalWidth>0)recordSeen(viewGroup.images[viewGroup.index],at,active);}
+    else{const view=$('.scroll').getBoundingClientRect();for(const g of groups.values()){if(!g.near||!visible(g)||!g.card.isConnected)continue;const img=g.photo,rect=img.getBoundingClientRect(),height=Math.min(rect.bottom,view.bottom)-Math.max(rect.top,view.top),width=Math.min(rect.right,view.right)-Math.max(rect.left,view.left);if(img.complete&&img.naturalWidth>0&&!g.media.classList.contains('loading')&&height>=Math.min(120,rect.height*.5)&&width>=Math.min(80,rect.width*.5))recordSeen(g.images[g.index],at,active);}}
+    for(const key of seenDwell.keys())if(!active.has(key))seenDwell.delete(key);
+  },250);
+  addEventListener('pagehide',()=>{if(seenPending.size)flushSeen();});
   function postOf(article) { return XIF.status(article.querySelector('a[href*="/status/"] time')?.closest('a')?.href || article.querySelector('a[href*="/status/"]')?.href); }
   function authorURL(article, post, mainPost) {
     for (const link of article.querySelectorAll('a[href*="/status/"]')) {
@@ -314,7 +333,7 @@
   }
   function updateCount() {
     const list = [...groups.values()].filter(visible), photos = list.reduce((n, g) => n + photosOf(g).length, 0), videos = list.reduce((n, g) => n + g.images.length - photosOf(g).length, 0);
-    $('.count').textContent = `${list.length} 组 · ${photos} 张${videos ? ` · ${videos} 个视频` : ''}`;
+    $('.count').textContent = `${list.length} 组 · ${photos} 张${videos ? ` · ${videos} 个视频` : ''}${skipSeen&&seenSkipped.size?' · 已略过 '+seenSkipped.size+' 张重复图':''}`;
     $('.empty').classList.toggle('hidden', list.length > 0);
     $('.empty span').textContent = ['all', 'image', 'video'].includes(filter) ? '正在自动读取 X 推文，接近底部时会继续加载。敏感内容需返回 X 手动展开。' : '当前已收集内容中暂无此项。这里筛选本次信息流，不会导入整个 X 收藏库。';
   }
@@ -552,11 +571,11 @@
   }
   function imageCopied(g,im){return copied.has(im.url)||!!libraryEntries.get(g.id)?.photos.find(p=>p.url===im.url)?.copiedAt;}
   function libraryVisible(g){const photos=photosOf(g);if(libraryFilter==='all')return true;if(!photos.length)return false;const saved=photos.every(im=>libraryUrls.has(im.url)),done=photos.every(im=>copied.has(im.url)||libraryEntries.get(g.id)?.photos.some(p=>p.url===im.url&&p.copiedAt));return libraryFilter==='unsaved'?!saved:libraryFilter==='saved'?saved:libraryFilter==='uncopied'?!done:done;}
-  function updateArchiveState(g){if(!g.archive)return;const photos=photosOf(g),known=photos.filter(im=>libraryUrls.has(im.url)).length,own=libraryEntries.get(g.id),job=archiveJobs.get(g.id);g.archive.classList.toggle('hidden',!photos.length);g.archive.classList.toggle('archived',!!own&&photos.every(im=>own.photos.some(p=>p.url===im.url)));g.archive.textContent=own&&photos.every(im=>own.photos.some(p=>p.url===im.url))?'已收下 · 查看':job?.state==='saving'?'正在收下…':job?.state==='pending'?(job.error?'稍后重试 · 查看':'已排队 · 查看'):job?.state==='failed'?'保存失败 · 重试':known?'收过 '+known+'/'+photos.length+' · 仍收':'收下'+(photos.length>1?'整组':'');}
+  function updateArchiveState(g){if(!g.archive)return;const photos=(g.sourceImages||g.images).filter(im=>im.type!=='video'),known=photos.filter(im=>libraryUrls.has(im.url)).length,own=libraryEntries.get(g.id),job=archiveJobs.get(g.id);g.archive.classList.toggle('hidden',!photos.length);g.archive.classList.toggle('archived',!!own&&photos.every(im=>own.photos.some(p=>p.url===im.url)));g.archive.textContent=own&&photos.every(im=>own.photos.some(p=>p.url===im.url))?'已收下 · 查看':job?.state==='saving'?'正在收下…':job?.state==='pending'?(job.error?'稍后重试 · 查看':'已排队 · 查看'):job?.state==='failed'?'保存失败 · 重试':known?'收过 '+known+'/'+photos.length+' · 仍收':'收下'+(photos.length>1?'整组':'');}
   let libraryRefresh=Promise.resolve();
   function refreshLibrary(){libraryRefresh=libraryRefresh.catch(()=>{}).then(async()=>{const [saved,queue]=await Promise.all([message({action:'library-status'}),message({action:'library-queue-status'})]);libraryUrls=new Set(saved.urls);libraryEntries=new Map(saved.entries.map(e=>[e.id,e]));archiveJobs=new Map(queue.jobs.map(j=>[j.id,j]));const pending=queue.jobs.filter(j=>j.state!=='saved').length;libraryButton.textContent='本地库 '+saved.entries.length+(pending?' · 队列 '+pending:'');for(const g of groups.values())updateCopyState(g);if(libraryFilter!=='all')refreshVisibility();}).catch(e=>toast('本地库状态读取失败：'+e.message));return libraryRefresh;}
-  async function enqueueArchive(g){const images=photosOf(g);if(!images.length)return;await message({action:'library-enqueue',entry:{id:g.id,href:g.href,author:g.author,authorURL:g.authorURL,description:g.description,postedAt:g.postedAt,images:images.map(im=>({url:im.url,alt:im.alt}))}});await refreshLibrary();}
-  async function archive(g){if(g.archiving)return;const images=photosOf(g);if(!images.length)return;const own=libraryEntries.get(g.id),job=archiveJobs.get(g.id);if(own&&images.every(im=>own.photos.some(p=>p.url===im.url))||job&&['saving','pending'].includes(job.state)){message({action:'library-open',id:g.id}).catch(e=>toast(e.message));return;}g.archiving=true;g.archive.disabled=true;try{if(job?.state==='failed')await message({action:'library-queue-retry',id:g.id});else await enqueueArchive(g);await refreshLibrary();toast('已加入收图队列，完成后显示已收下');}catch(e){toast('收图未完成：'+e.message);}finally{g.archiving=false;g.archive.disabled=false;updateArchiveState(g);}}
+  async function enqueueArchive(g){const images=(g.sourceImages||g.images).filter(im=>im.type!=='video');if(!images.length)return;await message({action:'library-enqueue',entry:{id:g.id,href:g.href,author:g.author,authorURL:g.authorURL,description:g.description,postedAt:g.postedAt,images:images.map(im=>({url:im.url,alt:im.alt}))}});await refreshLibrary();}
+  async function archive(g){if(g.archiving)return;const images=(g.sourceImages||g.images).filter(im=>im.type!=='video');if(!images.length)return;const own=libraryEntries.get(g.id),job=archiveJobs.get(g.id);if(own&&images.every(im=>own.photos.some(p=>p.url===im.url))||job&&['saving','pending'].includes(job.state)){message({action:'library-open',id:g.id}).catch(e=>toast(e.message));return;}g.archiving=true;g.archive.disabled=true;try{if(job?.state==='failed')await message({action:'library-queue-retry',id:g.id});else await enqueueArchive(g);await refreshLibrary();toast('已加入收图队列，完成后显示已收下');}catch(e){toast('收图未完成：'+e.message);}finally{g.archiving=false;g.archive.disabled=false;updateArchiveState(g);}}
   const libraryButton=button('本地库','library-button','打开本地收藏原图与收图清单');libraryButton.onclick=()=>message({action:'library-open'}).catch(e=>toast(e.message));$('.helpbtn').before(libraryButton);
   const checklist=document.createElement('div');checklist.className='checklist';
   for(const [value,label]of [['all','全部收图'],['unsaved','未收下'],['saved','收过'],['uncopied','待复制'],['copied','已复制']]){const b=button(label,value==='all'?'active':'');b.dataset.checklist=value;b.onclick=()=>{libraryFilter=value;checklist.querySelectorAll('button').forEach(node=>node.classList.toggle('active',node===b));layout(true);$('.scroll').scrollTop=0;};checklist.append(b);}
@@ -595,7 +614,7 @@
         let suggestion = g.suggestion; if (!suggestion) { try { suggestion = (await message({action: 'analyze', urls: images.map(im => im.url)})).suggestion; } catch { suggestion = null; } }
         const plan = XIFCollection.plan(images, suggestion);
         if (!document.hasFocus()) throw Error('点赞已成功，请切回 X 点击整组复制');
-        job = await message({action: 'batch-prepare', urls: plan.urls, mode: plan.kind === 'slice' ? plan.mode : undefined, blend: plan.blend,names:plan.kind==='slice'?[XIF.imageName(g,1,true)]:images.map(im=>XIF.imageName(g,g.images.findIndex(p=>p.url===im.url)+1))});
+        job = await message({action: 'batch-prepare', urls: plan.urls, mode: plan.kind === 'slice' ? plan.mode : undefined, blend: plan.blend,names:plan.kind==='slice'?[XIF.imageName(g,1,true)]:images.map(im=>XIF.imageName(g,(g.sourceImages||g.images).findIndex(p=>p.url===im.url)+1))});
         if (!document.hasFocus()) throw Error('图片已准备，请切回 X 点击整组复制');
         const result = await message({action: 'batch-commit', jobId: job.jobId}); job = null;
         if (result.count !== (plan.kind === 'slice' ? 1 : images.length)) throw Error('整组复制数量未确认，请重试');
@@ -712,10 +731,10 @@
     });
   }
   function scan() {
-    if (!open || !hiddenReady || nativeMenu.active) return;
+    if (!open || !hiddenReady || !seenReady || nativeMenu.active) return;
     if (route !== location.href) { route = location.href; near.disconnect(); groups.clear(); selected.clear(); analysisQueue.length = 0; autoLoader.progress(); layout(true); updateSelection(); $('.scroll').scrollTop = 0; }
     updateFeedBar();
-    let changed = false, adsChanged = false;
+    let changed = false, adsChanged = false;const skippedBefore=seenSkipped.size;
     for (const article of document.querySelectorAll('article[data-testid="tweet"]')) {
       const mainPost = postOf(article); if (!mainPost) continue;
       const advertised = promotedPosts.has(mainPost.id) || XIFAds.articleIsAd(article);
@@ -739,17 +758,23 @@
       // Merge only the outer post and already attributed quoted posts.
       for(const post of [mainPost,...[...found.values()].map(row=>row.post)])for(const photo of photoMetadata.get(post.id)||[]){if(!found.has(post.id))found.set(post.id,{post,images:[]});const list=found.get(post.id).images;const old=list.find(im=>im.url&&XIF.photoKey(im.url)===XIF.photoKey(photo.url));if(old)Object.assign(old,{order:photo.order,width:photo.width,height:photo.height});else list.push({...photo});}
       collectVideos(article, mainPost, found);
-      for (const {post, images} of found.values()) {
+      for (const {post, images: incoming} of found.values()) {
+        const prior=groups.get(post.id),sources=[...(prior?.sourceImages||prior?.images||[])];
+        for(const im of incoming){const old=sources.find(p=>mediaKey(p)===mediaKey(im));if(old)Object.assign(old,im);else if(sources.length<8)sources.push({...im});}
+        sources.sort((a,b)=>a.order-b.order);
+        const images=skipSeen?XIFSeen.filter(sources,seenKeys,prior?.images||[]):sources;
+        if(skipSeen)for(const im of sources)if(im.type!=='video'&&!images.some(p=>mediaKey(p)===mediaKey(im)))seenSkipped.add(post.id+':'+XIF.photoKey(im.url));
         if (!images.length) continue; images.sort((a, b) => a.order - b.order);
         let g = groups.get(post.id);
         if (!g) {
-          g = {id: post.id, href: post.href, images: images.slice(0, 8), index: 0, author: post.id === mainPost.id ? (article.querySelector('[data-testid="User-Name"]')?.textContent?.split('·')[0]?.slice(0, 65) || 'X 图片') : quotedAuthor(article, post)};
+          g = {id: post.id, href: post.href, sourceImages:sources, images: images.slice(0, 8), index: 0, author: post.id === mainPost.id ? (article.querySelector('[data-testid="User-Name"]')?.textContent?.split('·')[0]?.slice(0, 65) || 'X 图片') : quotedAuthor(article, post)};
           g.promoted = promotedPosts.has(post.id) || (post.id === mainPost.id && advertised); g.adOnly = advertised; g.sources = new Map([[mainPost.id, advertised]]);
           g.postedAt=pictureTime(article,post); g.description = pictureDescription(article, post, mainPost); g.authorURL = authorURL(article, post, mainPost);
           Object.assign(g, tweetStates.get(post.id) || {});
           if (post.id === mainPost.id) for (const kind of ['like', 'bookmark']) g[kind] = nativeControl(article, kind)?.on;
           groups.set(g.id, g); makeCard(g); if (visible(g)) place(g); changed = true;
         } else {
+          g.sourceImages=sources;
           const wasVisible = visible(g);
           if (promotedPosts.has(post.id) || (post.id === mainPost.id && advertised)) g.promoted = true;
           g.sources.set(mainPost.id, advertised);
@@ -770,6 +795,7 @@
         }
       }
     }
+    if(seenSkipped.size!==skippedBefore)changed=true;
     if (adsChanged) refreshVisibility();
     updateAdToggle();
     if (changed) { revision++; autoLoader.progress(); updateCount(); if (filter !== 'all') layout(true); else scheduleRebalance(); requestAnimationFrame(loadViewportCovers); }

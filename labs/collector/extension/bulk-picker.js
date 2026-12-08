@@ -42,7 +42,7 @@
       const row=document.createElement('div');row.className='bulk-row';g.bulkRow=row;row.dataset.group=g.id;row.bulkGroup=g;
       if(photos.length>1){const modes=document.createElement('div');modes.className='bulk-modes';modes.append(this.button('独立图片','bulk-independent',()=>this.independent(g)),this.button('拼接一张','bulk-stitch',()=>this.preview(g)));row.append(modes);}
       const tiles=document.createElement('div');tiles.className='bulk-photos';
-      for(const im of photos)tiles.append(this.tile(im.url,'选择 '+g.author+' 第 '+(g.images.indexOf(im)+1)+' 张图片',()=>this.toggleItem(im.url,{urls:[im.url],name:scope.XIF.imageName(g,g.images.indexOf(im)+1)})));
+      for(const im of photos)tiles.append(this.tile(im.url,'选择 '+g.author+' 第 '+((g.sourceImages||g.images).findIndex(p=>p.url===im.url)+1)+' 张图片',()=>this.toggleItem(im.url,{urls:[im.url],name:scope.XIF.imageName(g,(g.sourceImages||g.images).findIndex(p=>p.url===im.url)+1)})));
       row.append(tiles);
       if(photos.length>1){const result=document.createElement('div');result.className='bulk-result';result.append(this.tile(this.key(g),'选择 '+g.author+' 的拼接图',()=>{const plan=this.plans.get(g.id);if(plan)this.toggleItem(this.key(g),plan);},photos[0].url),this.button('调整拼接','bulk-edit',()=>this.preview(g)));row.append(result);}
       g.media.after(row);this.paint(row);

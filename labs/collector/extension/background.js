@@ -1,5 +1,6 @@
 'use strict';
-importScripts('shared.js', 'motion.js', 'offscreen-client.js', 'native-copy.js', 'bulk-plan.js', 'library-store.js', 'archive-presentation.js', 'archive-queue.js', 'drive-client.js', 'drive-sync.js', 'drive-browser.js');
+importScripts('shared.js', 'seen-history.js', 'motion.js', 'offscreen-client.js', 'native-copy.js', 'bulk-plan.js', 'library-store.js', 'archive-presentation.js', 'archive-queue.js', 'drive-client.js', 'drive-sync.js', 'drive-browser.js');
+const seenHistory=new XIFSeen.Store(chrome.storage.local);
 const driveSync=new XIFDriveSync.DriveSync({store:XIFLibrary,chrome,prepare:XIFArchivePresentation.prepare,changed:type=>libraryChanged(type)});
 const driveBrowser=new XIFDriveBrowser.DriveBrowser(driveSync);
 const runDriveSync=()=>startup.then(()=>driveSync.pump()).catch(error=>console.error('云同步暂停：',error.message));
@@ -21,6 +22,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     await startup;
     const ownLibrary = sender.id === chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL('library.html'));
     const xPage = sender.id === chrome.runtime.id && sender.tab && /^https:\/\/(x|twitter)\.com\//.test(sender.url || '');
+    if(msg.action?.startsWith('seen-')){
+      if(!xPage)throw Error('请在拾图设置中管理浏览去重');
+      if(msg.action==='seen-status')return {ok:true,...await seenHistory.read()};
+      if(msg.action==='seen-toggle')return seenHistory.toggle(msg.enabled);
+      if(msg.action==='seen-clear')return seenHistory.clear();
+      if(msg.action==='seen-mark'){if(!Number.isSafeInteger(msg.generation)||msg.generation<0)throw Error('浏览记录版本无效');const result=await seenHistory.mark(msg.keys,msg.generation);return {ok:true,count:result.count};}
+      throw Error('浏览去重操作无效');
+    }
     if(msg.action?.startsWith('drive-')){
       if(!ownLibrary)throw Error('请在本地库连接和管理云盘');
       if(msg.action==='drive-status')return {ok:true,...await driveSync.status()};
