@@ -15,7 +15,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.19</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.20</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -377,14 +377,13 @@
   $('.density').onchange = e => { density = Number(e.target.value); chrome.storage.local.set({density}); layout(true); };
   function updateSpeed() { $('.speed').textContent = fast ? 'ϟ 极速预取' : '按需加载'; $('.speed').setAttribute('aria-pressed', String(fast)); }
   $('.speed').onclick = () => { fast = !fast; updateSpeed(); chrome.storage.local.set({fast}); maybeMore(); };
+  function historyKind(path = location.pathname) {
+    if (/^\/i\/bookmarks\/?$/.test(path)) return 'bookmark';
+    if (/^\/(?:i\/history|[A-Za-z0-9_]{1,15})\/likes\/?$/.test(path)) return 'like';
+    return null;
+  }
   function openHistory(kind) {
-    if (kind === 'bookmark') { navigateHistory('/i/bookmarks'); return; }
-    const profile = document.querySelector('a[data-testid="AppTabBar_Profile_Link"]');
-    const url = profile && new URL(profile.getAttribute('href'), location.origin);
-    if (!url || url.origin !== location.origin || !/^\/[A-Za-z0-9_]{1,15}\/?$/.test(url.pathname)) {
-      toast('暂未识别到当前账号，请等待 X 左侧个人资料入口加载后重试'); return;
-    }
-    navigateHistory(`${url.pathname.replace(/\/$/, '')}/likes`);
+    navigateHistory(historyKind() === kind ? location.pathname : kind === 'bookmark' ? '/i/bookmarks' : '/i/history/likes');
   }
   function navigateHistory(path) {
     if (location.pathname === path) { filter = 'all'; layout(true); updateHistoryTabs(); return; }
@@ -393,7 +392,7 @@
     location.assign(`${location.origin}${path}`);
   }
   function updateHistoryTabs() {
-    const history = location.pathname === '/i/bookmarks' ? 'bookmark' : /^\/[A-Za-z0-9_]{1,15}\/likes\/?$/.test(location.pathname) ? 'like' : null;
+    const history = historyKind();
     root.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.filter === (filter === 'all' && history ? history : filter)));
     $('.intro b').textContent = history === 'bookmark' ? '历史书签' : history === 'like' ? '历史喜欢' : '让美图，连成一片。';
     $('.home-gallery').classList.toggle('hidden', /^\/(home)?\/?$/.test(location.pathname));
@@ -730,13 +729,19 @@
       const list = found.get(post.id).images; if (!list.some(old => mediaKey(old) === mediaKey(item))) list.push(item);
     });
   }
+  let sourceRevision = 0;
+  const encounteredPosts = new Set();
   function scan() {
     if (!open || !hiddenReady || !seenReady || nativeMenu.active) return;
-    if (route !== location.href) { route = location.href; near.disconnect(); groups.clear(); selected.clear(); analysisQueue.length = 0; autoLoader.progress(); layout(true); updateSelection(); $('.scroll').scrollTop = 0; }
+    if (route !== location.href) { route = location.href; encounteredPosts.clear(); seenSkipped.clear(); updateHistoryTabs(); near.disconnect(); groups.clear(); selected.clear(); analysisQueue.length = 0; autoLoader.progress(); layout(true); updateSelection(); $('.scroll').scrollTop = 0; }
     updateFeedBar();
     let changed = false, adsChanged = false;const skippedBefore=seenSkipped.size;
     for (const article of document.querySelectorAll('article[data-testid="tweet"]')) {
       const mainPost = postOf(article); if (!mainPost) continue;
+      if (!encounteredPosts.has(mainPost.id)) {
+        encounteredPosts.add(mainPost.id);
+        sourceRevision++;
+      }
       const advertised = promotedPosts.has(mainPost.id) || XIFAds.articleIsAd(article);
       // Keep ad status scoped to the outer post: quoted originals can appear organically.
       if (advertised) for (const g of groups.values()) {
@@ -809,24 +814,34 @@
   async function scrollSource(current) {
     const scrolling = document.scrollingElement || document.documentElement;
     let target = scrolling;
-    const start = document.querySelector('article[data-testid="tweet"]') || document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main');
+    const primary = document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main');
+    const start = primary?.querySelector('article[data-testid="tweet"]') || primary || document.querySelector('article[data-testid="tweet"]');
     for (let parent = start?.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       if (parent.clientHeight > 200 && parent.scrollHeight > parent.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(parent).overflowY)) { target = parent; break; }
     }
     const max = Math.max(0, target.scrollHeight - target.clientHeight), before = target.scrollTop;
     const step = Math.max(400, (target === scrolling ? innerHeight : target.clientHeight) * .8);
     if (max > 0 && before >= max - 2) { target.scrollTop = Math.max(0, before - 72); await wait(40); }
-    if (!current()) return;
-    target.scrollTop = Math.min(max, before + step);
+    if (!current()) return false;
+    target.scrollTo({top: Math.min(max, before + step), behavior: 'instant'});
+    return target.scrollTop > before + 2;
   }
   async function loadNext(current) {
-    const initial = revision, startRoute = location.href;
+    const initialCards = revision, initialSource = sourceRevision, startRoute = location.href;
+    let advanced = false;
     for (let i = 0; i < 4 && current() && location.href === startRoute; i++) {
-      const previous = revision; await scrollSource(() => current() && location.href === startRoute);
-      for (let tick = 0; tick < 9; tick++) { await wait(100); if (!current() || location.href !== startRoute) break; scan(); if (tick >= 1 && revision > previous) break; }
+      const previousCards = revision, previousSource = sourceRevision;
+      advanced = await scrollSource(() => current() && location.href === startRoute) || advanced;
+      for (let tick = 0; tick < 9; tick++) {
+        await wait(100);
+        if (!current() || location.href !== startRoute) break;
+        scan();
+        if (tick >= 1 && (revision > previousCards || sourceRevision > previousSource)) break;
+      }
       if (!needsMore()) break;
     }
-    return {progress: revision > initial};
+    // Native scrolling and newly encountered posts count even when filters show no cards.
+    return {progress: advanced || sourceRevision > initialSource || revision > initialCards};
   }
   const autoLoader = new XIFAutoLoader({allowed: loadAllowed, needed: needsMore, load: loadNext, state: state => {
     $('.more').disabled = state === 'loading';
