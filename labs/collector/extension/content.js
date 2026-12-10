@@ -15,7 +15,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.20</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.21</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -185,19 +185,40 @@
   const bulkPicker=new XIFBulkPicker({root,groups:()=>[...groups.values()].filter(visible),message,toast,copied:markCopied,busy:()=>collecting,setBusy:value=>{collecting=value;},helper:helperHelp,stitch:openStitch});
   chrome.runtime.onMessage.addListener((msg,sender)=>{if(sender.id===chrome.runtime.id&&msg.type==='bulk-copy-progress')bulkPicker.progress(msg);});
   function button(label, className, title) { const b = document.createElement('button'); b.className = className; b.textContent = label; if (title) b.title = title; return b; }
-  let seenReady=false,skipSeen=false,seenGeneration=0,seenKeys=new Set(),seenPending=new Set(),seenDwell=new Map(),seenFlushTimer;
+  let seenReady=false,homeSkipSeen=false,temporarySeenPage=null,seenGeneration=0,seenKeys=new Set(),seenPending=new Set(),seenDwell=new Map(),seenFlushTimer;
   const seenSkipped=new Set(),seenToggle=button('未开启','seen-toggle'),seenClear=button('清空已看记录','seen-clear');
   $('.tools').append(seenToggle,seenClear);
-  function paintSeen(){seenToggle.textContent=skipSeen?'已开启':'未开启';seenToggle.setAttribute('aria-pressed',String(skipSeen));seenClear.textContent='清空已看记录（'+seenKeys.size+'）';}
-  function applySeen(value){const next=XIFSeen.state(value);if(next.generation!==seenGeneration){seenPending.clear();seenDwell.clear();clearTimeout(seenFlushTimer);seenFlushTimer=null;seenGeneration=next.generation;}skipSeen=next.enabled;seenKeys=new Set([...next.keys,...seenPending]);seenReady=true;paintSeen();scheduleScan();}
+  function isSeenHome() { return /^\/(?:home\/?)?$/.test(location.pathname); }
+  function shouldSkipSeen() {
+    return isSeenHome() ? homeSkipSeen : temporarySeenPage === location.href;
+  }
+  function paintSeen(){const skipSeen=shouldSkipSeen();seenToggle.textContent=skipSeen?'已开启':'未开启';seenToggle.setAttribute('aria-pressed',String(skipSeen));seenClear.textContent='清空已看记录（'+seenKeys.size+'）';}
+  function applySeen(value){const next=XIFSeen.state(value);if(next.generation!==seenGeneration){seenPending.clear();seenDwell.clear();clearTimeout(seenFlushTimer);seenFlushTimer=null;seenGeneration=next.generation;}homeSkipSeen=next.enabled;seenKeys=new Set([...next.keys,...seenPending]);seenReady=true;paintSeen();scheduleScan();}
   message({action:'seen-status'}).then(applySeen).catch(e=>{seenReady=true;toast('浏览去重记录读取失败：'+e.message);scheduleScan();});
   chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[XIFSeen.KEY])applySeen(changes[XIFSeen.KEY].newValue);});
-  seenToggle.onclick=async()=>{seenToggle.disabled=true;try{applySeen(await message({action:'seen-toggle',enabled:!skipSeen}));toast(skipSeen?'已开启：后续重复图片自动略过，当前卡片保留':'已关闭：后续正常显示图片');}catch(e){toast(e.message);}finally{seenToggle.disabled=false;}};
+  seenToggle.onclick = async () => {
+    if (!isSeenHome()) {
+      temporarySeenPage = shouldSkipSeen() ? null : location.href;
+      paintSeen();
+      scheduleScan();
+      toast(shouldSkipSeen() ? '已在本页临时开启，后续加载会略过已看图片' : '已关闭本页去重');
+      return;
+    }
+    seenToggle.disabled = true;
+    try {
+      applySeen(await message({action:'seen-toggle',enabled:!homeSkipSeen}));
+      toast(homeSkipSeen ? '主页已开启，后续加载会略过已看图片' : '主页去重已关闭');
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      seenToggle.disabled = false;
+    }
+  };
   seenClear.onclick=async()=>{if(!confirm('清空已看图片记录？不影响点赞、本地收藏或云盘图片。'))return;seenClear.disabled=true;try{clearTimeout(seenFlushTimer);seenPending.clear();seenDwell.clear();applySeen(await message({action:'seen-clear'}));seenSkipped.clear();updateCount();toast('已清空浏览记录，收藏和云盘图片保留');}catch(e){toast(e.message);}finally{seenClear.disabled=false;}};
   async function flushSeen(){clearTimeout(seenFlushTimer);seenFlushTimer=null;if(!seenPending.size)return;const keys=[...seenPending].slice(0,80),generation=seenGeneration;try{await message({action:'seen-mark',keys,generation});if(generation===seenGeneration)for(const key of keys)seenPending.delete(key);}catch(e){toast('浏览记录未保存：'+e.message);}if(seenPending.size)seenFlushTimer=setTimeout(flushSeen,1500);}
   function recordSeen(im,at,active){if(!im||im.type==='video')return;const key=XIF.photoKey(im.url);active.add(key);if(!seenDwell.has(key))seenDwell.set(key,at);if(at-seenDwell.get(key)>=1000&&!seenKeys.has(key)){seenKeys.add(key);seenPending.add(key);paintSeen();if(!seenFlushTimer)seenFlushTimer=setTimeout(()=>{seenFlushTimer=null;flushSeen();},500);}}
   setInterval(()=>{
-    if(!skipSeen||!open||document.hidden||!document.hasFocus()||($('.panel').inert&&!viewGroup)){seenDwell.clear();return;}
+    if(!isSeenHome()||!homeSkipSeen||!open||document.hidden||!document.hasFocus()||($('.panel').inert&&!viewGroup)){seenDwell.clear();return;}
     const at=Date.now(),active=new Set();
     if(viewGroup){const img=$('.viewstage img');if(img.complete&&img.naturalWidth>0)recordSeen(viewGroup.images[viewGroup.index],at,active);}
     else{const view=$('.scroll').getBoundingClientRect();for(const g of groups.values()){if(!g.near||!visible(g)||!g.card.isConnected)continue;const img=g.photo,rect=img.getBoundingClientRect(),height=Math.min(rect.bottom,view.bottom)-Math.max(rect.top,view.top),width=Math.min(rect.right,view.right)-Math.max(rect.left,view.left);if(img.complete&&img.naturalWidth>0&&!g.media.classList.contains('loading')&&height>=Math.min(120,rect.height*.5)&&width>=Math.min(80,rect.width*.5))recordSeen(g.images[g.index],at,active);}}
@@ -333,7 +354,7 @@
   }
   function updateCount() {
     const list = [...groups.values()].filter(visible), photos = list.reduce((n, g) => n + photosOf(g).length, 0), videos = list.reduce((n, g) => n + g.images.length - photosOf(g).length, 0);
-    $('.count').textContent = `${list.length} 组 · ${photos} 张${videos ? ` · ${videos} 个视频` : ''}${skipSeen&&seenSkipped.size?' · 已略过 '+seenSkipped.size+' 张重复图':''}`;
+    $('.count').textContent = `${list.length} 组 · ${photos} 张${videos ? ` · ${videos} 个视频` : ''}${shouldSkipSeen()&&seenSkipped.size?' · 已略过 '+seenSkipped.size+' 张重复图':''}`;
     $('.empty').classList.toggle('hidden', list.length > 0);
     $('.empty span').textContent = ['all', 'image', 'video'].includes(filter) ? '正在自动读取 X 推文，接近底部时会继续加载。敏感内容需返回 X 手动展开。' : '当前已收集内容中暂无此项。这里筛选本次信息流，不会导入整个 X 收藏库。';
   }
@@ -733,8 +754,9 @@
   const encounteredPosts = new Set();
   function scan() {
     if (!open || !hiddenReady || !seenReady || nativeMenu.active) return;
-    if (route !== location.href) { route = location.href; encounteredPosts.clear(); seenSkipped.clear(); updateHistoryTabs(); near.disconnect(); groups.clear(); selected.clear(); analysisQueue.length = 0; autoLoader.progress(); layout(true); updateSelection(); $('.scroll').scrollTop = 0; }
+    if (route !== location.href) { route = location.href; if (temporarySeenPage !== route) temporarySeenPage = null; seenDwell.clear(); paintSeen(); encounteredPosts.clear(); seenSkipped.clear(); updateHistoryTabs(); near.disconnect(); groups.clear(); selected.clear(); analysisQueue.length = 0; autoLoader.progress(); layout(true); updateSelection(); $('.scroll').scrollTop = 0; }
     updateFeedBar();
+    const skipSeen = shouldSkipSeen();
     let changed = false, adsChanged = false;const skippedBefore=seenSkipped.size;
     for (const article of document.querySelectorAll('article[data-testid="tweet"]')) {
       const mainPost = postOf(article); if (!mainPost) continue;
