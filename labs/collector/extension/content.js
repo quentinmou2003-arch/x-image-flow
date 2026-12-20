@@ -17,7 +17,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.25</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.26</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -377,41 +377,16 @@
       return {ok: false, error: '未能确认 X 状态，请打开原推文检查后重试'};
     } finally { nativeBusy--; }
   }
-  async function actOnOriginalPost(group, kind, desired) {
-    const originalURL = location.href;
-    const originalState = history.state;
-    const originalScroll = [scrollX, scrollY];
-    const profile = new URL(group.authorURL || group.href);
-    const handle = profile.origin === 'https://x.com' && /^\/[\w]{1,15}$/.test(profile.pathname) ? profile.pathname : '/i/web';
-    const detailPath = `${handle}/status/${group.id}`;
-    const atDetail = () => XIF.status(location.href)?.id === group.id &&
-      /^\/(?:[\w]+|i\/web)\/status\/\d+\/?$/.test(location.pathname);
-    if (atDetail()) return nativeAction(group.id, kind, desired);
-    const routeTo = (state, url) => {
-      history.replaceState(state, '', url);
-      window.dispatchEvent(new PopStateEvent('popstate', {state}));
-    };
-    nativeBusy++;
-    try {
-      routeTo(originalState, detailPath);
-      for (let attempt = 0; attempt < 40 && atDetail(); attempt++) {
-        if (nativeControl(findArticle(group.id), kind)) return await nativeAction(group.id, kind, desired);
-        await wait(150);
-      }
-      return {ok: false, error: 'X 原帖按钮未加载或不可用，请打开卡片上的原推文查看'};
-    } finally {
-      if (atDetail()) {
-        routeTo(originalState, originalURL);
-        window.scrollTo(...originalScroll);
-      }
-      nativeBusy--;
-      scheduleScan();
-    }
-  }
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
     if (msg.type === 'toggle') toggle();
+    if (!['native-ready', 'native-action', 'native-video'].includes(msg.type)) return;
+    if (XIF.status(location.href)?.id !== msg.id) {
+      reply({ok: false, error: 'X 当前没有打开对应的原帖'});
+      return;
+    }
     if (msg.type === 'native-ready') reply({ready: !!nativeControl(findArticle(msg.id), msg.kind)});
+    if (msg.type === 'native-video') reply({variants: originalVideoVariants(msg)});
     if (msg.type === 'native-action') { nativeAction(msg.id, msg.kind, msg.desired).then(reply, e => reply({ok: false, error: e.message})); return true; }
   });
   const photosOf = g => g.images.filter(im => im.type !== 'video');
@@ -681,7 +656,10 @@
   $('.selection').onclick = () => { if (selected.size < 2) toast('再选择一张图片即可拼接'); else openStitch([...selected.values()]); };
   async function socialAction(g, kind) {
     if (g.busy) return;
-    const local = nativeControl(findArticle(g.id), kind); if (local && !g.apiState?.[kind]) g[kind] = local.on;
+    const local = nativeControl(findArticle(g.id), kind);
+    const confirmed = g.apiState?.[kind];
+    const localIsCurrent = local && (!confirmed || local.on === confirmed.state);
+    if (localIsCurrent) g[kind] = local.on;
     const desired = g[kind] !== true;
     if (kind === 'like' && desired && autoCopy && collecting) { toast('上一组还在复制，请稍候；当前推文尚未点赞'); return; }
     let confirmCopy, failCopy, copyTask;
@@ -693,22 +671,27 @@
     try {
 
       const previousState = g[kind], previousCount = tweetCounts.get(g.id)?.[kind];
-      let result = local && !g.apiState?.[kind]
+      let result = localIsCurrent
         ? await nativeAction(g.id, kind, desired)
         : await apiAction(g.id, kind, desired);
       // The bridge marks this only before any write has been sent.
       // Use the real post when its card has scrolled out of the native timeline.
-      if (result.unavailable && !g.apiState?.[kind]) result = await actOnOriginalPost(g, kind, desired);
+      if (result.unavailable) {
+        result = await message({action: 'tweet-action', href: g.href, id: g.id, kind, desired});
+      }
       if (result.unavailable) socialHelp(result.error);
       if (!result.ok) throw Error(result.error);
       const counts = tweetCounts.get(g.id); if (counts && Number.isSafeInteger(previousCount) && counts[kind] === previousCount && previousState !== result.state) counts[kind] = Math.max(0, previousCount + (result.state ? 1 : -1));
-      g[kind] = result.state; updateSocial(g); if (!['all', 'image', 'video'].includes(filter)) layout(true);
+      g[kind] = result.state;
+      (g.apiState ||= {})[kind] = {state: result.state, time: Date.now()};
+      updateSocial(g);
+      if (!['all', 'image', 'video'].includes(filter)) layout(true);
       $('.apihelp')?.classList.add('hidden');
       if (confirmCopy && result.state !== true) failCopy(Error('点赞未确认成功，未自动复制')); else confirmCopy?.();
       if(kind==='like'&&desired&&result.state===true&&autoArchive&&photosOf(g).length)await enqueueArchive(g).catch(e=>toast('点赞已保留，保存队列未写入：'+e.message+'；请点卡片收下重试'));
       if (!copyTask) toast(`${kind === 'like' ? (desired ? '已喜欢' : '已取消喜欢') : (desired ? '已添加书签' : '已取消书签')} · X 推文状态已更新`);
     } catch (e) { failCopy?.(e); toast(e.message); }
-    finally { if (copyTask) await copyTask; g.busy = false; g.likeButton.disabled = g.bookmarkButton.disabled = false; }
+    finally { if (copyTask) await copyTask; g.busy = false; g.likeButton.disabled = g.bookmarkButton.disabled = false; scheduleScan(); }
   }
   function imageCopied(g,im){return copied.has(im.url)||!!libraryEntries.get(g.id)?.photos.find(p=>p.url===im.url)?.copiedAt;}
   function libraryVisible(g){const photos=photosOf(g);if(libraryFilter==='all')return true;if(!photos.length)return false;const saved=photos.every(im=>libraryUrls.has(im.url)),done=photos.every(im=>copied.has(im.url)||libraryEntries.get(g.id)?.photos.some(p=>p.url===im.url&&p.copiedAt));return libraryFilter==='unsaved'?!saved:libraryFilter==='saved'?saved:libraryFilter==='uncopied'?!done:done;}
@@ -1038,6 +1021,22 @@
   zoomImage.title = '滚轮缩放 · 双击放大/还原 · 放大后拖动查看';
   $('.viewcopy').onclick = () => XIFMotion.isGIF(viewGroup.images[viewGroup.index]) ? copyGIF(viewGroup, $('.viewcopy')) : act($('.viewcopy'), 'copy', [viewGroup.images[viewGroup.index].url]); $('.viewsave').onclick = () => act($('.viewsave'), 'download', [viewGroup.images[viewGroup.index].url]);
   $('.viewstitch').onclick = () => { const g = viewGroup; closeModal('.viewer'); if(bulkPicker.active)bulkPicker.preview(g);else openStitch(photosOf(g), g.suggestion); };
+  function chooseVideo(entries, order, poster) {
+    const pathname = value => XIFVideo.posterURL(value) ? new URL(value).pathname : '';
+    const wanted = pathname(poster);
+    return (wanted && entries.find(entry => pathname(entry.poster || entry.preview) === wanted)) ||
+      entries.find(entry => entry.order === order);
+  }
+  function originalVideoVariants({id, order, poster}) {
+    const available = videoMetadata.get(id) || [];
+    const cached = chooseVideo(available, order, poster);
+    if (cached?.variants?.length) return cached.variants;
+    const post = findArticle(id);
+    if (!post) return [];
+    const found = new Map();
+    collectVideos(post, XIF.status(location.href), found);
+    return chooseVideo(found.get(id)?.images || [], order, poster)?.variants || [];
+  }
   const player = $('.player');
   function videoStatus(text) { $('.videostatus').textContent = text; $('.videostatus').classList.toggle('hidden', !text); }
   function stopVideo() { videoSession = null; player.onloadedmetadata = null; player.pause(); player.removeAttribute('src'); player.removeAttribute('poster'); player.load(); }
@@ -1049,16 +1048,42 @@
     videoStatus('正在加载视频…');
     player.play().catch(error => { if (videoSession !== session || session.source !== source.url || error.name === 'AbortError') return; videoStatus(error.name === 'NotAllowedError' ? '点击播放器中的播放按钮继续' : '暂时无法播放，可切换清晰度或打开原推文'); });
   }
-  function openVideo(g) {
+  function setVideoVariants(session, variants) {
+    session.variants = XIFVideo.variants(variants);
+    $('.videoquality').replaceChildren();
+    session.variants.forEach((v, i) => {
+      const option = document.createElement('option');
+      option.value = String(i);
+      option.textContent = `${i === 0 ? '省流 · ' : ''}${v.height ? `${v.height}p` : v.bitrate ? `${Math.round(v.bitrate / 1000)} kbps` : '当前可用清晰度'}`;
+      $('.videoquality').append(option);
+    });
+    $('.videoquality').disabled = session.variants.length < 2;
+  }
+  async function openVideo(g) {
     stopVideo(); const im = g.images[g.index]; if (im.type !== 'video') return;
     const cached = (videoMetadata.get(g.id) || []).find(m => m.key === im.key || (m.poster && im.preview && new URL(m.poster).pathname === new URL(im.preview).pathname));
-    const variants = XIFVideo.variants(cached?.variants?.length ? cached.variants : im.variants); videoSession = {variants, source: ''};
+    const session = videoSession = {variants: [], source: ''};
     $('.videogifcopy').classList.toggle('hidden', !im.gif); $('.videogifcopy').onclick = () => copyGIF(g, $('.videogifcopy'), im);
     $('.videotitle').textContent = im.gif ? 'GIF 动图' : '视频预览'; $('.videoorigin').href = g.href;
+    const origin = $('.videoorigin');
+    origin.textContent = '打开原推文 ↗';
+    origin.classList.remove('primary');
     if (im.preview) player.poster = im.preview; player.muted = true; player.loop = im.gif === true;
-    $('.videoquality').replaceChildren(); variants.forEach((v, i) => { const option = document.createElement('option'); option.value = String(i); option.textContent = `${i === 0 ? '省流 · ' : ''}${v.height ? `${v.height}p` : v.bitrate ? `${Math.round(v.bitrate / 1000)} kbps` : '当前可用清晰度'}`; $('.videoquality').append(option); });
-    $('.videoquality').disabled = variants.length < 2; openModal('.videoviewer');
-    if (variants.length) playSource(0); else videoStatus('尚未取得可播放的 MP4 地址。请刷新 X 后重试，或打开原推文播放。');
+    setVideoVariants(session, cached?.variants?.length ? cached.variants : im.variants);
+    openModal('.videoviewer');
+    if (session.variants.length) { playSource(0); return; }
+    videoStatus('正在从 X 原推文读取播放源…');
+    origin.textContent = '在 X 原帖播放 ↗';
+    origin.classList.add('primary');
+    try {
+      const result = await message({action: 'video-sources', href: g.href, id: g.id, order: im.order, poster: im.preview});
+      if (videoSession !== session) return;
+      setVideoVariants(session, result.variants);
+      if (session.variants.length) { playSource(0); return; }
+    } catch {
+      if (videoSession !== session) return;
+    }
+    videoStatus('原帖未提供拾图可播放的视频格式，可用下方按钮在 X 播放。');
   }
   $('.videoquality').onchange = e => playSource(Number(e.target.value), player.currentTime || 0);
   player.addEventListener('playing', () => videoStatus(''));

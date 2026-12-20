@@ -4,7 +4,7 @@ This is a separately packaged trial edition. Keep the stable extension/ sources
 and the original outputs/x-image-flow folder at their stable version while working
 on this lab. User explicitly requested trying a special version separately.
 
-Use manifest version 2.4.0.25 and version_name 2.4.0-lab.25 for this iteration.
+Use manifest version 2.4.0.26 and version_name 2.4.0-lab.26 for this iteration.
 Publish its versioned ZIP as a GitHub prerelease; do not mark it latest.
 The stable Release remains v2.3.22. Keep local IndexedDB data out of Git.
 
@@ -15,6 +15,9 @@ Check photo count and order, author and profile link, original post and quote
 ownership, like/unlike and bookmark states, and counts. Include both existing
 DOM markers and the current X markup. Include a card whose original post has
 scrolled out of the X timeline and verify the action returns to the gallery.
+Verify that a delayed timeline update cannot erase a confirmed reaction. For
+video changes, check source recovery from the original post and actual local
+fixture playback by setting `XIF_TEST_VIDEO` to the test MP4 path.
 Verify actual logged-in X when available,
 and report mock and live results separately. Do not treat visible photos alone
 as a passing compatibility check.

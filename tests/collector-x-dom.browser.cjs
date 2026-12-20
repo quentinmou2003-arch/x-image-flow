@@ -28,10 +28,17 @@ const timeline = `<!doctype html><main data-testid="primaryColumn">
     <div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/classic?format=png"></div>
     <button data-testid="like" aria-label="14 likes. Like"></button>
   </article>
+  <article role="article">
+    <a href="/videos/status/104"><time>现在</time></a>
+    <div data-testid="videoPlayer"><video></video></div>
+  </article>
 </main><script>
   window.actionCounts = {like:0, save:0, quote:0};
   document.getElementById('like').onclick = event => {
     actionCounts.like++;
+    if (location.pathname.endsWith('/status/101')) {
+      localStorage.setItem('test-original-like-clicks', String(Number(localStorage.getItem('test-original-like-clicks')) + 1));
+    }
     const active = event.target.getAttribute('aria-pressed') !== 'true';
     event.target.setAttribute('aria-pressed', String(active));
     event.target.setAttribute('aria-label', active ? '43 次点赞。取消点赞' : '42 次点赞。点赞');
@@ -43,13 +50,6 @@ const timeline = `<!doctype html><main data-testid="primaryColumn">
     event.target.parentElement.setAttribute('aria-label', '2 条回复、8 转帖、42 次点赞、8 次收藏');
   };
   document.getElementById('quote-like').onclick = () => actionCounts.quote++;
-  const direct = document.getElementById('direct');
-  window.addEventListener('popstate', () => {
-    if (location.pathname === '/artist/status/101') {
-      actionCounts.openedOriginal = (actionCounts.openedOriginal || 0) + 1;
-      document.querySelector('main').prepend(direct);
-    }
-  });
 </script>`;
 
 async function requireText(locator, pattern) {
@@ -65,13 +65,28 @@ async function requireText(locator, pattern) {
       headless: true,
       args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension],
     });
+    const observedRequests = [];
+    const pageErrors = [];
+    context.on('request', request => {
+      if (request.isNavigationRequest()) observedRequests.push(request.url());
+    });
+    context.on('page', tab => tab.on('pageerror', error => pageErrors.push(error.message)));
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     await worker.evaluate(() => chrome.storage.local.set({
       fast:false, autoCopy:false, autoArchive:false,
       'xif-social-templates-v1': {FavoriteTweet: {path:'/i/api/graphql/fixture_id/FavoriteTweet'}},
     }));
-    await context.route('https://x.com/**', route => route.fulfill({body: timeline, contentType: 'text/html; charset=utf-8'}));
+    const recoveredVideo = 'https://video.twimg.com/ext_tw_video/104/pu/vid/320x180/fixture.mp4';
+    await context.route('https://x.com/**', route => {
+      const videoDetail = new URL(route.request().url()).pathname.endsWith('/status/104');
+      const body = videoDetail ? timeline.replace('<video></video>', `<video src="${recoveredVideo}"></video>`) : timeline;
+      return route.fulfill({body, contentType: 'text/html; charset=utf-8'});
+    });
     await context.route('https://pbs.twimg.com/**', route => route.fulfill({status: 404}));
+    const sample = process.env.XIF_TEST_VIDEO;
+    await context.route('https://video.twimg.com/**', route => sample
+      ? route.fulfill({path: sample, contentType: 'video/mp4'})
+      : route.fulfill({status: 404}));
     const page = await context.newPage();
     await page.goto('https://x.com/home');
     await page.locator('.launch').click();
@@ -80,7 +95,7 @@ async function requireText(locator, pattern) {
     assert.equal(await card.locator('.author').getAttribute('href'), 'https://x.com/artist');
     await requireText(page.locator('.card[data-key="102"] .author'), /@quoted/);
     await requireText(page.locator('.card[data-key="103"] .author'), /Classic.*@classic/);
-    assert.equal(await page.locator('.card').count(), 3);
+    assert.equal(await page.locator('.card').count(), 4);
     await requireText(card.getByRole('button', {name:/^喜欢/}), /42/);
     const like = card.locator('button[title^="添加 X 喜欢"]');
     await like.click();
@@ -97,15 +112,37 @@ async function requireText(locator, pattern) {
     await requireText(card.locator('.author'), /^画师显示名 @artist$/);
     // X virtualizes older posts out of the DOM. With a cached API template but
     // no request headers, the extension must use the original post instead.
-    await page.evaluate(() => document.getElementById('direct').remove());
+    await page.evaluate(() => {
+      window.stalePost = document.getElementById('direct');
+      window.stalePost.remove();
+    });
     assert.equal(await card.isVisible(), true);
     const pagesBefore = context.pages().length;
     await card.locator('button[title^="添加 X 喜欢"]').click();
-    await card.locator('button[title^="取消 X 喜欢"][aria-pressed="true"]').waitFor({timeout:8000});
+    try {
+      await card.locator('button[title^="取消 X 喜欢"][aria-pressed="true"]').waitFor({timeout:16000});
+    } catch (error) {
+      console.error('Original-post action diagnostics:', await page.locator('.toast').textContent(), observedRequests, pageErrors);
+      throw error;
+    }
     assert.equal(new URL(page.url()).pathname, '/home');
     assert.equal(context.pages().length, pagesBefore);
-    assert.deepEqual(await page.evaluate(() => window.actionCounts), {like:3, save:1, quote:0, openedOriginal:1});
-    console.log('PASS: images, authors, late author names, native like/unlike, bookmarks, counts and quote isolation');
+    assert.equal(await page.evaluate(() => localStorage.getItem('test-original-like-clicks')), '1');
+    assert.deepEqual(await page.evaluate(() => window.actionCounts), {like:2, save:1, quote:0});
+    await page.evaluate(() => {
+      window.stalePost.querySelector('a[href="/artist"]').textContent = '重新出现的原帖';
+      document.querySelector('main').prepend(window.stalePost);
+    });
+    await requireText(card.locator('.author'), /重新出现的原帖/);
+    assert.equal(await card.locator('button[title^="取消 X 喜欢"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('.card[data-key="104"] .video-play').click({timeout:6000});
+    await page.locator(`.player[src="${recoveredVideo}"]`).waitFor({timeout:14000});
+    if (sample) {
+      await page.waitForFunction(() => document.getElementById('x-image-flow').shadowRoot.querySelector('.player').currentTime > 0);
+    }
+    assert.equal(new URL(page.url()).pathname, '/home');
+    assert.equal(context.pages().length, pagesBefore);
+    console.log('PASS: author/controls, original post action exactly once, and direct video source recovery');
   } finally {
     await context?.close();
     await fs.rm(profile, {recursive:true, force:true});
