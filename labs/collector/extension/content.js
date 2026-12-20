@@ -15,7 +15,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.21</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.22</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -194,8 +194,22 @@
   }
   function paintSeen(){const skipSeen=shouldSkipSeen();seenToggle.textContent=skipSeen?'已开启':'未开启';seenToggle.setAttribute('aria-pressed',String(skipSeen));seenClear.textContent='清空已看记录（'+seenKeys.size+'）';}
   function applySeen(value){const next=XIFSeen.state(value);if(next.generation!==seenGeneration){seenPending.clear();seenDwell.clear();clearTimeout(seenFlushTimer);seenFlushTimer=null;seenGeneration=next.generation;}homeSkipSeen=next.enabled;seenKeys=new Set([...next.keys,...seenPending]);seenReady=true;paintSeen();scheduleScan();}
-  message({action:'seen-status'}).then(applySeen).catch(e=>{seenReady=true;toast('浏览去重记录读取失败：'+e.message);scheduleScan();});
-  chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[XIFSeen.KEY])applySeen(changes[XIFSeen.KEY].newValue);});
+  // Loading the gallery must not depend on the background worker answering.
+  let receivedSeenChange = false;
+  function continueWithoutSeenHistory() {
+    if (seenReady) return;
+    seenReady = true;
+    scheduleScan();
+  }
+  const seenReadTimer = setTimeout(continueWithoutSeenHistory, 1500);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !changes[XIFSeen.KEY]) return;
+    receivedSeenChange = true;
+    applySeen(changes[XIFSeen.KEY].newValue);
+  });
+  chrome.storage.local.get(XIFSeen.KEY).then(saved => {
+    if (!receivedSeenChange) applySeen(saved[XIFSeen.KEY]);
+  }).catch(continueWithoutSeenHistory).finally(() => clearTimeout(seenReadTimer));
   seenToggle.onclick = async () => {
     if (!isSeenHome()) {
       temporarySeenPage = shouldSkipSeen() ? null : location.href;
