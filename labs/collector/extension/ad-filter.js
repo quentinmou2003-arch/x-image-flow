@@ -32,10 +32,10 @@
   const markers = '[data-testid="placementTracking"],[data-testid="promotedIndicator"],[data-promoted="true"]';
   const labels = new Set(['ad', 'ads', 'promoted', 'sponsored', '广告', '廣告', '推广', '推廣', '已推广', '已推廣', '赞助', '贊助']);
   const content = '[data-testid="tweetText"],[data-testid="User-Name"],[data-testid="tweetPhoto"],[data-testid="videoPlayer"],[data-testid="videoComponent"],[data-testid="quoteTweet"],[data-testid="card.wrapper"],a,[role="link"]';
-  function articleIsAd(article) {
+  function articleIsAd(article, postSelector = 'article[data-testid="tweet"]') {
     if (article.closest(markers)) return true;
     for (const node of article.querySelectorAll(markers + ',span,[aria-label]')) {
-      if (node.closest('article[data-testid="tweet"]') !== article) continue;
+      if (node.closest(postSelector) !== article) continue;
       // Text, author names, media and quoted/link cards may mention advertising.
       if (node.closest(content)) continue;
       if (node.matches(markers)) return true;

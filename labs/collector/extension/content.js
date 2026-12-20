@@ -5,6 +5,8 @@
   host.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none';
   document.documentElement.append(host);
   const root = host.attachShadow({mode: 'open'}), $ = s => root.querySelector(s);
+  const postSelector = 'article, [role="article"], [data-testid="tweet"]';
+  const photoSelector = '[data-testid="tweetPhoto"] img, a[href*="/status/"][href*="/photo/"] img';
   const icons = {
     heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/>',
     bookmark: '<path d="M6 3h12v18l-6-4-6 4Z"/>',
@@ -15,7 +17,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.22</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.23</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -40,7 +42,7 @@
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const HIDDEN_KEY = 'xif-hidden-posts-v1';
   let hiddenPosts = new Map(), hiddenReady = false, hideWrites = Promise.resolve();
-  const nativeMenu = new XIFNativeMenu({article: findArticle, busy: busy => { nativeBusy += busy ? 1 : -1; $('.native-shield').classList.toggle('hidden', !busy); if (!busy) { scheduleScan(); setTimeout(maybeMore, 250); } }, loading: () => toast('正在读取原帖的 X 菜单…'), hide: hidePost, manage: manageHidden, navigate: () => { if (open) toggle(); }});
+  const nativeMenu = new XIFNativeMenu({article: findArticle, postSelector, busy: busy => { nativeBusy += busy ? 1 : -1; $('.native-shield').classList.toggle('hidden', !busy); if (!busy) { scheduleScan(); setTimeout(maybeMore, 250); } }, loading: () => toast('正在读取原帖的 X 菜单…'), hide: hidePost, manage: manageHidden, navigate: () => { if (open) toggle(); }});
   $('.native-shield').onpointerdown = event => { event.preventDefault(); event.stopPropagation(); };
   $('.native-shield').onclick = event => { event.stopPropagation(); if (!nativeMenu.hasDialog) nativeMenu.close(); };
   let fallbackAnchor = null;
@@ -239,7 +241,17 @@
     for(const key of seenDwell.keys())if(!active.has(key))seenDwell.delete(key);
   },250);
   addEventListener('pagehide',()=>{if(seenPending.size)flushSeen();});
-  function postOf(article) { return XIF.status(article.querySelector('a[href*="/status/"] time')?.closest('a')?.href || article.querySelector('a[href*="/status/"]')?.href); }
+  function postOf(article) {
+    let firstPost;
+    for (const link of article.querySelectorAll('a[href*="/status/"]')) {
+      if (link.closest(postSelector) !== article) continue;
+      const post = XIF.status(link.href);
+      if (!post) continue;
+      if (link.querySelector('time')) return post;
+      firstPost ??= post;
+    }
+    return firstPost;
+  }
   function authorURL(article, post, mainPost) {
     for (const link of article.querySelectorAll('a[href*="/status/"]')) {
       const url = new URL(link.href), match = url.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/);
@@ -254,7 +266,7 @@
 
   const descriptionCache=new WeakMap();
   function pictureDescription(article,post,mainPost){
-    const nodes=[...article.querySelectorAll('[data-testid="tweetText"]')].filter(el=>el.closest('article[data-testid="tweet"]')===article).slice(0,8);
+    const nodes=[...article.querySelectorAll('[data-testid="tweetText"]')].filter(el=>el.closest(postSelector)===article).slice(0,8);
     const texts=nodes.map(el=>(el.textContent||'').replace(/\s+/g,' ').trim().slice(0,300)),signature=mainPost.id+'|'+texts.join('|');
     let cached=descriptionCache.get(article);
     if(!cached||cached.signature!==signature){
@@ -281,7 +293,7 @@
     const label = name?.textContent?.split('·')[0]?.trim().slice(0, 65);
     return `引用 · ${label ? (label.toLowerCase().includes(`@${handle.toLowerCase()}`) ? label : `${label} @${handle}`) : `@${handle}`}`;
   }
-  function findArticle(id) { return [...document.querySelectorAll('article[data-testid="tweet"]')].find(a => postOf(a)?.id === id); }
+  function findArticle(id) { return [...document.querySelectorAll(postSelector)].find(a => postOf(a)?.id === id); }
   function nativeControl(article, kind) {
     if (!article) return null;
     const off = kind === 'like' ? 'like' : 'bookmark', on = kind === 'like' ? 'unlike' : 'removeBookmark';
@@ -746,7 +758,7 @@
     if (!containers.length) containers = [...article.querySelectorAll('[data-testid="videoComponent"]')];
     if (!containers.length) containers = [...article.querySelectorAll('video')];
     containers.forEach((container, index) => {
-      if (container.closest('article[data-testid="tweet"]') !== article) return;
+      if (container.closest(postSelector) !== article) return;
       const native = container.tagName === 'VIDEO' ? container : container.querySelector('video');
       const poster = XIFVideo.posterURL(native?.poster || container.querySelector('img')?.src);
       let post = XIF.status(container.closest('a[href*="/status/"]')?.href) || mainPost;
@@ -772,13 +784,13 @@
     updateFeedBar();
     const skipSeen = shouldSkipSeen();
     let changed = false, adsChanged = false;const skippedBefore=seenSkipped.size;
-    for (const article of document.querySelectorAll('article[data-testid="tweet"]')) {
+    for (const article of document.querySelectorAll(postSelector)) {
       const mainPost = postOf(article); if (!mainPost) continue;
       if (!encounteredPosts.has(mainPost.id)) {
         encounteredPosts.add(mainPost.id);
         sourceRevision++;
       }
-      const advertised = promotedPosts.has(mainPost.id) || XIFAds.articleIsAd(article);
+      const advertised = promotedPosts.has(mainPost.id) || XIFAds.articleIsAd(article, postSelector);
       // Keep ad status scoped to the outer post: quoted originals can appear organically.
       if (advertised) for (const g of groups.values()) {
         const before = visible(g);
@@ -788,8 +800,8 @@
         if (before !== visible(g)) adsChanged = true;
       }
       const found = new Map();
-      for (const img of article.querySelectorAll('[data-testid="tweetPhoto"] img')) {
-        if (img.closest('article[data-testid="tweet"]') !== article || img.closest('[data-testid="videoPlayer"], [data-testid="videoComponent"]')) continue;
+      for (const img of article.querySelectorAll(photoSelector)) {
+        if (img.closest(postSelector) !== article || img.closest('[data-testid="videoPlayer"], [data-testid="videoComponent"]')) continue;
         let url; try { url = XIF.mediaURL(img.currentSrc || img.src); } catch { continue; }
         const photoLink = img.closest('a[href*="/status/"]'), post = XIF.status(photoLink?.href) || mainPost;
         if (!found.has(post.id)) found.set(post.id, {post, images: []});
@@ -851,7 +863,7 @@
     const scrolling = document.scrollingElement || document.documentElement;
     let target = scrolling;
     const primary = document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main');
-    const start = primary?.querySelector('article[data-testid="tweet"]') || primary || document.querySelector('article[data-testid="tweet"]');
+    const start = primary?.querySelector(postSelector) || primary || document.querySelector(postSelector);
     for (let parent = start?.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       if (parent.clientHeight > 200 && parent.scrollHeight > parent.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(parent).overflowY)) { target = parent; break; }
     }

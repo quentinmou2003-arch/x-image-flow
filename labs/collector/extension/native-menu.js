@@ -27,7 +27,8 @@
         }
         if (this.session !== s) return;
         // Match the original tweet, never use the enclosing quote/retweet's caret.
-        s.caret = [...(article?.querySelectorAll('[data-testid="caret"]') || [])].find(el => el.closest('article[data-testid="tweet"]') === article);
+        const postSelector = this.hooks.postSelector || 'article[data-testid="tweet"]';
+        s.caret = [...(article?.querySelectorAll('[data-testid="caret"]') || [])].find(el => el.closest(postSelector) === article);
         if (!s.caret) throw Error('X 原帖菜单暂未载入，请稍后再试');
         s.caret.click();
         for (let i = 0; i < 40 && this.session === s; i++) {

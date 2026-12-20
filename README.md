@@ -101,7 +101,7 @@
 
 ## 特别版试用
 
-新增独立的 **[收藏实验室 2.4.0-lab.22](labs/collector/README.md)**：点赞自动保存整组原图、可恢复的本地收图队列、失败重试、按视口读取图片与轻量容量统计；保留标签搜索、去重与 ZIP 导出。[下载特别版](https://github.com/quentinmou2003-arch/x-image-flow/releases/tag/v2.4.0-lab.22)。实验版已提供 Google Drive 授权、整组原图上传、哈希去重与续传；须先配置自己的 OAuth 客户端并登录，用户已确认自己的 Google Drive 授权和上传成功，新命名仍需更新后实测。未连接前仅存本机。稳定版仍为 2.3.22。
+新增独立的 **[收藏实验室 2.4.0-lab.23](labs/collector/README.md)**：点赞自动保存整组原图、可恢复的本地收图队列、失败重试、按视口读取图片与轻量容量统计；保留标签搜索、去重与 ZIP 导出。[下载特别版](https://github.com/quentinmou2003-arch/x-image-flow/releases/tag/v2.4.0-lab.23)。实验版已提供 Google Drive 授权、整组原图上传、哈希去重与续传；须先配置自己的 OAuth 客户端并登录，用户已确认自己的 Google Drive 授权和上传成功，新命名仍需更新后实测。未连接前仅存本机。稳定版仍为 2.3.22。
 
 试用时暂时关闭稳定版，加载特别版后刷新 X；不必卸载稳定版。收藏数据在特别版自己的本机库中，卸载前请导出。
 
