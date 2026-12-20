@@ -17,7 +17,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.26</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.27</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -164,7 +164,7 @@
     for (let attempt = 0; attempt < 3; attempt++) {
       let timer;
       try {
-        r = await Promise.race([chrome.runtime.sendMessage({target: 'worker', ...data}), new Promise((_, reject) => { timer = setTimeout(() => reject(Error(data.action === 'tweet-action' ? 'X 响应超时，请打开原推文确认点赞或书签状态后重试' : '图片处理超时，请稍后重试；拼接可先关闭自动匹配')), data.action === 'tweet-action' ? 25000 : data.action === 'bulk-prepare' ? 600000 : data.action === 'gif-prepare' ? 210000 : ['batch-prepare','library-save'].includes(data.action) ? 120000 : 60000); })]);
+        r = await Promise.race([chrome.runtime.sendMessage({target: 'worker', ...data}), new Promise((_, reject) => { timer = setTimeout(() => reject(Error('图片处理超时，请稍后重试；拼接可先关闭自动匹配')), data.action === 'bulk-prepare' ? 600000 : data.action === 'gif-prepare' ? 210000 : ['batch-prepare','library-save'].includes(data.action) ? 120000 : 60000); })]);
         transportError = null; break;
       } catch (error) {
         if (!globalThis.chrome?.runtime?.id || /Extension context invalidated|context.*invalidated/i.test(error.message)) throw disconnected();
@@ -380,14 +380,6 @@
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
     if (msg.type === 'toggle') toggle();
-    if (!['native-ready', 'native-action', 'native-video'].includes(msg.type)) return;
-    if (XIF.status(location.href)?.id !== msg.id) {
-      reply({ok: false, error: 'X 当前没有打开对应的原帖'});
-      return;
-    }
-    if (msg.type === 'native-ready') reply({ready: !!nativeControl(findArticle(msg.id), msg.kind)});
-    if (msg.type === 'native-video') reply({variants: originalVideoVariants(msg)});
-    if (msg.type === 'native-action') { nativeAction(msg.id, msg.kind, msg.desired).then(reply, e => reply({ok: false, error: e.message})); return true; }
   });
   const photosOf = g => g.images.filter(im => im.type !== 'video');
   function visible(g) { return libraryVisible(g) && !hiddenPosts.has(g.id) && !(blockAds && (g.promoted || g.adOnly)) && (filter === 'all' || (filter === 'video' ? g.images.some(im => im.type === 'video') : filter === 'image' ? photosOf(g).length > 0 : g[filter] === true)); }
@@ -671,14 +663,9 @@
     try {
 
       const previousState = g[kind], previousCount = tweetCounts.get(g.id)?.[kind];
-      let result = localIsCurrent
+      const result = localIsCurrent
         ? await nativeAction(g.id, kind, desired)
         : await apiAction(g.id, kind, desired);
-      // The bridge marks this only before any write has been sent.
-      // Use the real post when its card has scrolled out of the native timeline.
-      if (result.unavailable) {
-        result = await message({action: 'tweet-action', href: g.href, id: g.id, kind, desired});
-      }
       if (result.unavailable) socialHelp(result.error);
       if (!result.ok) throw Error(result.error);
       const counts = tweetCounts.get(g.id); if (counts && Number.isSafeInteger(previousCount) && counts[kind] === previousCount && previousState !== result.state) counts[kind] = Math.max(0, previousCount + (result.state ? 1 : -1));
@@ -1034,7 +1021,7 @@
     const post = findArticle(id);
     if (!post) return [];
     const found = new Map();
-    collectVideos(post, XIF.status(location.href), found);
+    collectVideos(post, postOf(post), found);
     return chooseVideo(found.get(id)?.images || [], order, poster)?.variants || [];
   }
   const player = $('.player');
@@ -1072,18 +1059,19 @@
     setVideoVariants(session, cached?.variants?.length ? cached.variants : im.variants);
     openModal('.videoviewer');
     if (session.variants.length) { playSource(0); return; }
-    videoStatus('正在从 X 原推文读取播放源…');
-    origin.textContent = '在 X 原帖播放 ↗';
-    origin.classList.add('primary');
-    try {
-      const result = await message({action: 'video-sources', href: g.href, id: g.id, order: im.order, poster: im.preview});
+    videoStatus('正在读取当前页的视频…');
+    window.postMessage({channel: 'xif-video-request', id: g.id}, location.origin);
+    for (let i = 0; i < 10; i++) {
+      await wait(150);
       if (videoSession !== session) return;
-      setVideoVariants(session, result.variants);
-      if (session.variants.length) { playSource(0); return; }
-    } catch {
-      if (videoSession !== session) return;
+      const variants = originalVideoVariants({id: g.id, order: im.order, poster: im.preview});
+      if (variants.length) {
+        setVideoVariants(session, variants);
+        playSource(0);
+        return;
+      }
     }
-    videoStatus('原帖未提供拾图可播放的视频格式，可用下方按钮在 X 播放。');
+    videoStatus('当前页没有可用的 MP4，可手动打开原推文播放。');
   }
   $('.videoquality').onchange = e => playSource(Number(e.target.value), player.currentTime || 0);
   player.addEventListener('playing', () => videoStatus(''));

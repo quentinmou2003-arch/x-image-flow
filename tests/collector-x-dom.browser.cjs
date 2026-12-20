@@ -77,10 +77,16 @@ async function requireText(locator, pattern) {
       'xif-social-templates-v1': {FavoriteTweet: {path:'/i/api/graphql/fixture_id/FavoriteTweet'}},
     }));
     const recoveredVideo = 'https://video.twimg.com/ext_tw_video/104/pu/vid/320x180/fixture.mp4';
+    let writes = 0;
     await context.route('https://x.com/**', route => {
-      const videoDetail = new URL(route.request().url()).pathname.endsWith('/status/104');
-      const body = videoDetail ? timeline.replace('<video></video>', `<video src="${recoveredVideo}"></video>`) : timeline;
-      return route.fulfill({body, contentType: 'text/html; charset=utf-8'});
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/FavoriteTweet')) {
+        assert.equal(route.request().postDataJSON().variables.tweet_id, '101');
+        writes++;
+        return route.fulfill({json:{data:{favorite_tweet:'Done'}}});
+      }
+      if (url.pathname.startsWith('/i/api/')) return route.fulfill({json:{}});
+      return route.fulfill({body:timeline, contentType:'text/html; charset=utf-8'});
     });
     await context.route('https://pbs.twimg.com/**', route => route.fulfill({status: 404}));
     const sample = process.env.XIF_TEST_VIDEO;
@@ -111,23 +117,23 @@ async function requireText(locator, pattern) {
     await page.evaluate(() => document.getElementById('direct').insertAdjacentHTML('afterbegin', '<a href="/artist">画师显示名</a>'));
     await requireText(card.locator('.author'), /^画师显示名 @artist$/);
     // X virtualizes older posts out of the DOM. With a cached API template but
-    // no request headers, the extension must use the original post instead.
+    // no request headers, stay in the gallery until the interface is ready.
     await page.evaluate(() => {
       window.stalePost = document.getElementById('direct');
       window.stalePost.remove();
     });
     assert.equal(await card.isVisible(), true);
+    let opened = 0;
+    context.on('page', () => opened++);
+    observedRequests.length = 0;
     const pagesBefore = context.pages().length;
     await card.locator('button[title^="添加 X 喜欢"]').click();
-    try {
-      await card.locator('button[title^="取消 X 喜欢"][aria-pressed="true"]').waitFor({timeout:16000});
-    } catch (error) {
-      console.error('Original-post action diagnostics:', await page.locator('.toast').textContent(), observedRequests, pageErrors);
-      throw error;
-    }
-    assert.equal(new URL(page.url()).pathname, '/home');
-    assert.equal(context.pages().length, pagesBefore);
-    assert.equal(await page.evaluate(() => localStorage.getItem('test-original-like-clicks')), '1');
+    await page.locator('.apihelp').waitFor({timeout:3000});
+    assert.equal(writes, 0);
+    await page.evaluate(() => fetch('/i/api/graphql/fixture_id/HomeTimeline', {headers:{authorization:'fixture','x-csrf-token':'fixture'}}).then(r=>r.json()));
+    await card.locator('button[title^="添加 X 喜欢"]').click();
+    await card.locator('button[title^="取消 X 喜欢"][aria-pressed="true"]').waitFor({timeout:4000});
+    assert.equal(writes, 1);
     assert.deepEqual(await page.evaluate(() => window.actionCounts), {like:2, save:1, quote:0});
     await page.evaluate(() => {
       window.stalePost.querySelector('a[href="/artist"]').textContent = '重新出现的原帖';
@@ -136,13 +142,20 @@ async function requireText(locator, pattern) {
     await requireText(card.locator('.author'), /重新出现的原帖/);
     assert.equal(await card.locator('button[title^="取消 X 喜欢"]').getAttribute('aria-pressed'), 'true');
     await page.locator('.card[data-key="104"] .video-play').click({timeout:6000});
+    await page.locator('.videostatus').filter({hasText:'没有可用'}).waitFor({timeout:4000});
+    await page.locator('.videoviewer .dismiss').click();
+    await page.locator('.card[data-key="104"] .video-play').click();
+    await page.evaluate(url => { document.querySelector('main video').src = url; }, recoveredVideo);
     await page.locator(`.player[src="${recoveredVideo}"]`).waitFor({timeout:14000});
     if (sample) {
       await page.waitForFunction(() => document.getElementById('x-image-flow').shadowRoot.querySelector('.player').currentTime > 0);
     }
     assert.equal(new URL(page.url()).pathname, '/home');
     assert.equal(context.pages().length, pagesBefore);
-    console.log('PASS: author/controls, original post action exactly once, and direct video source recovery');
+    assert.equal(opened, 0);
+    assert.deepEqual(observedRequests, []);
+    assert.deepEqual(pageErrors, []);
+    console.log('PASS: in-place like, stale state, missing and delayed video, zero tabs/navigation');
   } finally {
     await context?.close();
     await fs.rm(profile, {recursive:true, force:true});

@@ -38,6 +38,11 @@
   };
   window.addEventListener('message', event => {
     if (event.source === window && event.origin === location.origin && event.data?.channel === 'xif-video-request') {
+      if (event.data.id != null) {
+        const record = cache.get(event.data.id);
+        if (record) emit([record]);
+        return;
+      }
       const all = [...cache.values()]; for (let i = 0; i < all.length; i += 100) emit(all.slice(i, i + 100));
     }
   });

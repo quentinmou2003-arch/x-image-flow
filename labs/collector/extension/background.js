@@ -16,80 +16,11 @@ chrome.action.onClicked.addListener(async tab => {
     try { await chrome.tabs.sendMessage(tab.id, {type: 'toggle'}); } catch { await chrome.tabs.reload(tab.id); }
   } else await chrome.tabs.create({url: 'https://x.com/home'});
 });
-const pendingOriginalActions = new Set();
-async function withOriginalPost(msg, sourceTab, task) {
-  const post = XIF.status(msg.href);
-  if (!post || post.id !== msg.id || !/^\d{1,30}$/.test(msg.id)) throw Error('无效的 X 原帖');
-  const key = `${msg.action}:${msg.id}`;
-  if (pendingOriginalActions.has(key)) throw Error('正在读取这条原帖，请稍候');
-  pendingOriginalActions.add(key);
-  let tab;
-  let userActivated = false;
-  const onActivated = event => { if (event.tabId === tab?.id) userActivated = true; };
-  chrome.tabs.onActivated.addListener(onActivated);
-  try {
-    tab = await chrome.tabs.create({url: 'about:blank', active: false, windowId: sourceTab.windowId});
-    await chrome.tabs.update(tab.id, {url: post.href});
-    const send = (type, data = {}) => chrome.tabs.sendMessage(tab.id, {type, id: post.id, ...data}, {frameId: 0});
-    async function waitFor(read) {
-      for (let attempt = 0; attempt < 48; attempt++) {
-        const value = await read();
-        if (value) return value;
-        if (!(await chrome.tabs.get(tab.id).catch(() => null))) throw Error('原帖已关闭，操作已停止');
-        await new Promise(resolve => setTimeout(resolve, 250));
-      }
-      return null;
-    }
-    return await task(send, waitFor);
-  } finally {
-    try {
-      if (tab && !userActivated) {
-        const current = await chrome.tabs.get(tab.id).catch(() => null);
-        if (current && !current.active && !current.pinned && !userActivated) await chrome.tabs.remove(tab.id).catch(() => {});
-      }
-    } finally {
-      chrome.tabs.onActivated.removeListener(onActivated);
-      pendingOriginalActions.delete(key);
-    }
-  }
-}
-async function actOnOriginalPost(msg, sourceTab) {
-  if (!['like', 'bookmark'].includes(msg.kind) || typeof msg.desired !== 'boolean') throw Error('无效的 X 操作');
-  return withOriginalPost(msg, sourceTab, async (send, waitFor) => {
-    const data = {kind: msg.kind, desired: msg.desired};
-    const ready = await waitFor(async () => (await send('native-ready', data).catch(() => null))?.ready);
-    if (!ready) throw Error('X 原帖上的按钮没有加载，请打开原帖检查');
-    // Only readiness is retried. A lost write response must never cause a second click.
-    const result = await send('native-action', data).catch(() => { throw Error('X 操作结果未确认，请到原帖检查'); });
-    if (result?.ok && result.state === msg.desired) return {ok: true, state: result.state};
-    throw Error(result?.error || 'X 未确认操作成功，请到原帖检查');
-  });
-}
-async function readOriginalVideo(msg, sourceTab) {
-  if (!Number.isInteger(msg.order) || msg.order < 1 || msg.order > 8) throw Error('无效的视频序号');
-  const poster = XIFVideo.posterURL(msg.poster);
-  return withOriginalPost(msg, sourceTab, async (send, waitFor) => {
-    const variants = await waitFor(async () => {
-      const result = await send('native-video', {order: msg.order, poster}).catch(() => null);
-      const sources = XIFVideo.variants(result?.variants);
-      return sources.length ? sources : null;
-    });
-    return {ok: true, variants: variants || []};
-  });
-}
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg.target !== 'worker') return;
   (async () => {
     const ownLibrary = sender.id === chrome.runtime.id && sender.url?.startsWith(chrome.runtime.getURL('library.html'));
     const xPage = sender.id === chrome.runtime.id && sender.tab && /^https:\/\/(x|twitter)\.com\//.test(sender.url || '');
-    if (msg.action === 'tweet-action') {
-      if (!xPage) throw Error('请在拾图中操作 X 推文');
-      return actOnOriginalPost(msg, sender.tab);
-    }
-    if (msg.action === 'video-sources') {
-      if (!xPage) throw Error('请在拾图中打开 X 视频');
-      return readOriginalVideo(msg, sender.tab);
-    }
     await startup;
     if(msg.action?.startsWith('seen-')){
       if(!xPage)throw Error('请在拾图设置中管理浏览去重');
