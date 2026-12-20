@@ -43,6 +43,13 @@ const timeline = `<!doctype html><main data-testid="primaryColumn">
     event.target.parentElement.setAttribute('aria-label', '2 条回复、8 转帖、42 次点赞、8 次收藏');
   };
   document.getElementById('quote-like').onclick = () => actionCounts.quote++;
+  const direct = document.getElementById('direct');
+  window.addEventListener('popstate', () => {
+    if (location.pathname === '/artist/status/101') {
+      actionCounts.openedOriginal = (actionCounts.openedOriginal || 0) + 1;
+      document.querySelector('main').prepend(direct);
+    }
+  });
 </script>`;
 
 async function requireText(locator, pattern) {
@@ -59,7 +66,10 @@ async function requireText(locator, pattern) {
       args: ['--disable-extensions-except=' + extension, '--load-extension=' + extension],
     });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-    await worker.evaluate(() => chrome.storage.local.set({fast:false, autoCopy:false, autoArchive:false}));
+    await worker.evaluate(() => chrome.storage.local.set({
+      fast:false, autoCopy:false, autoArchive:false,
+      'xif-social-templates-v1': {FavoriteTweet: {path:'/i/api/graphql/fixture_id/FavoriteTweet'}},
+    }));
     await context.route('https://x.com/**', route => route.fulfill({body: timeline, contentType: 'text/html; charset=utf-8'}));
     await context.route('https://pbs.twimg.com/**', route => route.fulfill({status: 404}));
     const page = await context.newPage();
@@ -85,6 +95,16 @@ async function requireText(locator, pattern) {
     assert.deepEqual(await page.evaluate(() => window.actionCounts), {like:2, save:1, quote:0});
     await page.evaluate(() => document.getElementById('direct').insertAdjacentHTML('afterbegin', '<a href="/artist">画师显示名</a>'));
     await requireText(card.locator('.author'), /^画师显示名 @artist$/);
+    // X virtualizes older posts out of the DOM. With a cached API template but
+    // no request headers, the extension must use the original post instead.
+    await page.evaluate(() => document.getElementById('direct').remove());
+    assert.equal(await card.isVisible(), true);
+    const pagesBefore = context.pages().length;
+    await card.locator('button[title^="添加 X 喜欢"]').click();
+    await card.locator('button[title^="取消 X 喜欢"][aria-pressed="true"]').waitFor({timeout:8000});
+    assert.equal(new URL(page.url()).pathname, '/home');
+    assert.equal(context.pages().length, pagesBefore);
+    assert.deepEqual(await page.evaluate(() => window.actionCounts), {like:3, save:1, quote:0, openedOriginal:1});
     console.log('PASS: images, authors, late author names, native like/unlike, bookmarks, counts and quote isolation');
   } finally {
     await context?.close();

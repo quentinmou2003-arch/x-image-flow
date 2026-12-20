@@ -67,7 +67,7 @@
     const op = api.operation(msg.kind, msg.desired), t = templates.get(op);
     if (!op || !/^\d{1,30}$/.test(msg.id)) return {ok: false, error: '无效的 X 操作参数'};
     if (!t) { const label = msg.kind === 'like' ? (msg.desired ? '点赞' : '取消点赞') : (msg.desired ? '添加书签' : '取消书签'); return {ok: false, unavailable: true, error: `请返回 X 正常${label}一次，插件会自动学习此接口`}; }
-    if (!auth.authorization || !auth['x-csrf-token']) return {ok: false, unavailable: true, error: '请刷新 X 并确认已登录，等待主页载入后再试'};
+    if (!auth.authorization || !auth['x-csrf-token']) return {ok: false, unavailable: true, error: '当前页面的点赞或书签接口暂不可用，请到原推文查看'};
     const key = msg.id + ':' + msg.kind; if (busy.has(key)) return {ok: false, error: '这条推文正在同步，请稍等'};
     busy.add(key);
     try {

@@ -17,7 +17,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.24</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.25</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -377,6 +377,37 @@
       return {ok: false, error: '未能确认 X 状态，请打开原推文检查后重试'};
     } finally { nativeBusy--; }
   }
+  async function actOnOriginalPost(group, kind, desired) {
+    const originalURL = location.href;
+    const originalState = history.state;
+    const originalScroll = [scrollX, scrollY];
+    const profile = new URL(group.authorURL || group.href);
+    const handle = profile.origin === 'https://x.com' && /^\/[\w]{1,15}$/.test(profile.pathname) ? profile.pathname : '/i/web';
+    const detailPath = `${handle}/status/${group.id}`;
+    const atDetail = () => XIF.status(location.href)?.id === group.id &&
+      /^\/(?:[\w]+|i\/web)\/status\/\d+\/?$/.test(location.pathname);
+    if (atDetail()) return nativeAction(group.id, kind, desired);
+    const routeTo = (state, url) => {
+      history.replaceState(state, '', url);
+      window.dispatchEvent(new PopStateEvent('popstate', {state}));
+    };
+    nativeBusy++;
+    try {
+      routeTo(originalState, detailPath);
+      for (let attempt = 0; attempt < 40 && atDetail(); attempt++) {
+        if (nativeControl(findArticle(group.id), kind)) return await nativeAction(group.id, kind, desired);
+        await wait(150);
+      }
+      return {ok: false, error: 'X 原帖按钮未加载或不可用，请打开卡片上的原推文查看'};
+    } finally {
+      if (atDetail()) {
+        routeTo(originalState, originalURL);
+        window.scrollTo(...originalScroll);
+      }
+      nativeBusy--;
+      scheduleScan();
+    }
+  }
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
     if (msg.type === 'toggle') toggle();
@@ -662,9 +693,12 @@
     try {
 
       const previousState = g[kind], previousCount = tweetCounts.get(g.id)?.[kind];
-      const result = local && !g.apiState?.[kind]
+      let result = local && !g.apiState?.[kind]
         ? await nativeAction(g.id, kind, desired)
         : await apiAction(g.id, kind, desired);
+      // The bridge marks this only before any write has been sent.
+      // Use the real post when its card has scrolled out of the native timeline.
+      if (result.unavailable && !g.apiState?.[kind]) result = await actOnOriginalPost(g, kind, desired);
       if (result.unavailable) socialHelp(result.error);
       if (!result.ok) throw Error(result.error);
       const counts = tweetCounts.get(g.id); if (counts && Number.isSafeInteger(previousCount) && counts[kind] === previousCount && previousState !== result.state) counts[kind] = Math.max(0, previousCount + (result.state ? 1 : -1));
@@ -840,7 +874,7 @@
   let sourceRevision = 0;
   const encounteredPosts = new Set();
   function scan() {
-    if (!open || !hiddenReady || !seenReady || nativeMenu.active) return;
+    if (!open || !hiddenReady || !seenReady || nativeBusy || nativeMenu.active) return;
     if (route !== location.href) { route = location.href; if (temporarySeenPage !== route) temporarySeenPage = null; seenDwell.clear(); paintSeen(); encounteredPosts.clear(); seenSkipped.clear(); updateHistoryTabs(); near.disconnect(); groups.clear(); selected.clear(); analysisQueue.length = 0; autoLoader.progress(); layout(true); updateSelection(); $('.scroll').scrollTop = 0; }
     updateFeedBar();
     const skipSeen = shouldSkipSeen();
