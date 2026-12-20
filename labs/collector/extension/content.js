@@ -17,7 +17,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.23</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.24</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -252,16 +252,44 @@
     }
     return firstPost;
   }
-  function authorURL(article, post, mainPost) {
+  function postAuthor(article, post, mainPost) {
+    let handle = '';
     for (const link of article.querySelectorAll('a[href*="/status/"]')) {
-      const url = new URL(link.href), match = url.pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/);
-      if (['https://x.com', 'https://twitter.com'].includes(url.origin) && match?.[2] === post.id) return `https://x.com/${match[1]}`;
+      if (XIF.status(link.href)?.id !== post.id) continue;
+      const match = new URL(link.href).pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\//);
+      if (match) { handle = match[1]; break; }
     }
-    if (post.id === mainPost.id) for (const link of article.querySelectorAll('[data-testid="User-Name"] a[href]')) {
-      const url = new URL(link.href);
-      if (['https://x.com', 'https://twitter.com'].includes(url.origin) && /^\/[A-Za-z0-9_]{1,15}\/?$/.test(url.pathname)) return `https://x.com${url.pathname}`;
+    const direct = post.id === mainPost.id;
+    const names = [...article.querySelectorAll('[data-testid="User-Name"]')];
+    if (!handle && direct) {
+      const name = names.find(node => node.closest(postSelector) === article);
+      for (const link of name?.querySelectorAll('a[href]') || []) {
+        const match = link.href.match(/^https:\/\/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,15})\/?$/);
+        if (match) { handle = match[1]; break; }
+      }
     }
-    return '';
+    if (!handle) return null;
+    const profile = `https://x.com/${handle}`;
+    const isProfile = link => link.href.toLowerCase().replace(/^https:\/\/twitter\.com\//, 'https://x.com/').replace(/\/$/, '') === profile.toLowerCase();
+    const nameBlock = names.find(node => [...node.querySelectorAll('a[href]')].some(isProfile));
+    const profileLabel = [...article.querySelectorAll('a[href]')].filter(isProfile)
+      .map(link => link.textContent.trim()).find(label => label && label.toLowerCase() !== `@${handle.toLowerCase()}`);
+    const name = (nameBlock?.textContent.split('·')[0] || profileLabel || '').trim().slice(0, 65);
+    const label = name && !name.toLowerCase().includes(`@${handle.toLowerCase()}`) ? `${name} @${handle}` : name || `@${handle}`;
+    return {label: direct ? label : `引用 · ${label}`, profile, rank: (direct ? 2 : 0) + (name ? 2 : 1)};
+  }
+  function applyPostAuthor(group, candidate) {
+    if (!candidate || (group.authorRank ?? 0) > candidate.rank ||
+        (group.authorRank === candidate.rank && group.author === candidate.label && group.authorURL === candidate.profile)) return;
+    group.author = candidate.label;
+    group.authorURL = candidate.profile;
+    group.authorRank = candidate.rank;
+    const link = group.card?.querySelector('.author');
+    if (link) {
+      link.textContent = group.author;
+      link.href = group.authorURL;
+      link.title = `打开 ${group.author} 的主页`;
+    }
   }
 
   const descriptionCache=new WeakMap();
@@ -285,20 +313,53 @@
     return cached.descriptions.get(post.id)||'';
   }
   function pictureTime(article,post){const node=[...article.querySelectorAll('a[href*="/status/"] time[datetime]')].find(el=>XIF.status(el.closest('a')?.href)?.id===post.id);return XIF.postTime(post.id,node?.getAttribute('datetime'));}
-  function quotedAuthor(article, post) {
-    const handle = [...article.querySelectorAll('a[href*="/status/"]')].map(a => new URL(a.href).pathname.match(/^\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:\/|$)/)).find(match => match?.[2] === post.id)?.[1];
-    if (!handle) return '引用 · 作者未识别';
-    const name = [...article.querySelectorAll('[data-testid="User-Name"]')].find(el =>
-      [...el.querySelectorAll('a[href]')].some(a => new URL(a.href).pathname.toLowerCase().replace(/\/$/, '') === `/${handle.toLowerCase()}`));
-    const label = name?.textContent?.split('·')[0]?.trim().slice(0, 65);
-    return `引用 · ${label ? (label.toLowerCase().includes(`@${handle.toLowerCase()}`) ? label : `${label} @${handle}`) : `@${handle}`}`;
-  }
   function findArticle(id) { return [...document.querySelectorAll(postSelector)].find(a => postOf(a)?.id === id); }
   function nativeControl(article, kind) {
     if (!article) return null;
     const off = kind === 'like' ? 'like' : 'bookmark', on = kind === 'like' ? 'unlike' : 'removeBookmark';
-    const el = article.querySelector(`[data-testid="${on}"], [data-testid="${off}"]`);
-    return el ? {el, on: el.dataset.testid === on} : null;
+    const owned = el => el.closest(postSelector) === article;
+    const tagged = [...article.querySelectorAll(`[data-testid="${on}"], [data-testid="${off}"]`)].find(owned);
+    if (tagged) return {el: tagged, on: tagged.dataset.testid === on};
+    const action = kind === 'like'
+      ? /(?:^|[.。]\s*)(?:like|unlike|点赞|取消点赞|いいね|いいねを取り消す)$/i
+      : /(?:^|[.。]\s*)(?:bookmark|add bookmark|remove bookmark|书签|添加书签|移除书签|删除书签|ブックマーク|ブックマークに追加|ブックマークから削除)$/i;
+    const candidates = [...article.querySelectorAll('button[aria-pressed][aria-label], [role="button"][aria-pressed][aria-label]')]
+      .filter(node => owned(node) && action.test(node.getAttribute('aria-label').trim()));
+    if (candidates.length !== 1) return null;
+    const el = candidates[0], pressed = el.getAttribute('aria-pressed');
+    return pressed === 'true' || pressed === 'false' ? {el, on: pressed === 'true'} : null;
+  }
+  function nativeCount(article, kind, control) {
+    const action = kind === 'like' ? '(?:likes?\\b|(?:次|个|個)?\\s*(?:点赞|點讚|いいね))'
+      : '(?:bookmarks?\\b|(?:次|个|個)?\\s*(?:收藏|书签|書籤|ブックマーク))';
+    const countPattern = new RegExp(`(?:^|[、,，]\\s*)(\\d{1,3}(?:,\\d{3})+|\\d+)\\s*${action}`, 'i');
+    const labels = [
+      control?.el.getAttribute('aria-label'),
+      control?.el.closest('[role="group"][aria-label]')?.getAttribute('aria-label'),
+    ];
+    if (!control?.el.closest('[role="group"][aria-label]')) {
+      for (const el of article.querySelectorAll('[role="group"][aria-label]')) {
+        if (el.closest(postSelector) === article) labels.push(el.getAttribute('aria-label'));
+      }
+    }
+    for (const label of labels) {
+      const match = label?.match(countPattern);
+      if (match) return Number(match[1].replace(/,/g, ''));
+    }
+    return undefined;
+  }
+  function applyNativeSocial(group, article) {
+    let stateChanged = false;
+    const counts = {...tweetCounts.get(group.id)};
+    for (const kind of ['like', 'bookmark']) {
+      const control = nativeControl(article, kind);
+      if (!group.busy && XIFSocial.syncNativeState(group, kind, control)) stateChanged = true;
+      if (group.busy || group.apiState?.[kind]) continue;
+      const count = nativeCount(article, kind, control);
+      if (Number.isSafeInteger(count)) counts[kind] = count;
+    }
+    if (Object.keys(counts).length) tweetCounts.set(group.id, counts);
+    return stateChanged;
   }
   async function nativeAction(id, kind, desired) {
     if (!/^\d+$/.test(id) || !['like', 'bookmark'].includes(kind) || typeof desired !== 'boolean') return {ok: false, error: '无效的推文操作'};
@@ -601,9 +662,9 @@
     try {
 
       const previousState = g[kind], previousCount = tweetCounts.get(g.id)?.[kind];
-      let result = await apiAction(g.id, kind, desired);
-      // Fall back only when no API request was sent. Never repeat an uncertain write.
-      if (result.unavailable && local && !g.apiState?.[kind]) result = await nativeAction(g.id, kind, desired);
+      const result = local && !g.apiState?.[kind]
+        ? await nativeAction(g.id, kind, desired)
+        : await apiAction(g.id, kind, desired);
       if (result.unavailable) socialHelp(result.error);
       if (!result.ok) throw Error(result.error);
       const counts = tweetCounts.get(g.id); if (counts && Number.isSafeInteger(previousCount) && counts[kind] === previousCount && previousState !== result.state) counts[kind] = Math.max(0, previousCount + (result.state ? 1 : -1));
@@ -820,11 +881,12 @@
         if (!images.length) continue; images.sort((a, b) => a.order - b.order);
         let g = groups.get(post.id);
         if (!g) {
-          g = {id: post.id, href: post.href, sourceImages:sources, images: images.slice(0, 8), index: 0, author: post.id === mainPost.id ? (article.querySelector('[data-testid="User-Name"]')?.textContent?.split('·')[0]?.slice(0, 65) || 'X 图片') : quotedAuthor(article, post)};
+          g = {id: post.id, href: post.href, sourceImages:sources, images: images.slice(0, 8), index: 0, author: '作者未识别'};
           g.promoted = promotedPosts.has(post.id) || (post.id === mainPost.id && advertised); g.adOnly = advertised; g.sources = new Map([[mainPost.id, advertised]]);
-          g.postedAt=pictureTime(article,post); g.description = pictureDescription(article, post, mainPost); g.authorURL = authorURL(article, post, mainPost);
+          g.postedAt=pictureTime(article,post); g.description = pictureDescription(article, post, mainPost);
+          applyPostAuthor(g, postAuthor(article, post, mainPost));
           Object.assign(g, tweetStates.get(post.id) || {});
-          if (post.id === mainPost.id) for (const kind of ['like', 'bookmark']) g[kind] = nativeControl(article, kind)?.on;
+          if (post.id === mainPost.id) applyNativeSocial(g, article);
           groups.set(g.id, g); makeCard(g); if (visible(g)) place(g); changed = true;
         } else {
           g.sourceImages=sources;
@@ -834,8 +896,7 @@
           g.adOnly = [...g.sources.values()].every(Boolean);
           if (wasVisible !== visible(g)) adsChanged = true;
           g.postedAt=pictureTime(article,post)||g.postedAt; g.description = pictureDescription(article, post, mainPost) || g.description;
-          const profile = authorURL(article, post, mainPost); if (profile) { g.authorURL = profile; g.card.querySelector('.author').href = profile; }
-          if (post.id !== mainPost.id) { g.author = quotedAuthor(article, post); const author = g.card.querySelector('.author'); author.textContent = g.author; author.title = g.author; }
+          applyPostAuthor(g, postAuthor(article, post, mainPost));
           for (const im of images) {
             const old = g.images.find(old => mediaKey(old) === mediaKey(im)) || (im.type === 'video' ? g.images.find(old => old.type === 'video' && old.order === im.order && (!old.preview || !im.preview)) : null);
             if (!old && g.images.length < 8) { g.images.push(im); changed = true; }
@@ -843,7 +904,7 @@
             else if (old && im.type === 'video') { old.variants = im.variants.length ? im.variants : old.variants; old.url = old.variants[0]?.url || ''; old.preview = im.preview || old.preview; old.gif = im.gif; }
           }
           g.images.sort((a, b) => a.order - b.order);
-          if (!g.busy && post.id === mainPost.id) for (const kind of ['like', 'bookmark']) { if (XIFSocial.syncNativeState(g, kind, nativeControl(article, kind)) && filter !== 'all') changed = true; }
+          if (post.id === mainPost.id && applyNativeSocial(g, article) && filter !== 'all') changed = true;
           updateCard(g);
         }
       }
@@ -854,7 +915,7 @@
     if (changed) { revision++; autoLoader.progress(); updateCount(); if (filter !== 'all') layout(true); else scheduleRebalance(); requestAnimationFrame(loadViewportCovers); }
   }
   function scheduleScan() { if (!open || scanTimer) return; scanTimer = setTimeout(() => { scanTimer = 0; scan(); }, 80); }
-  new MutationObserver(scheduleScan).observe(document.body, {childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['src', 'poster', 'data-testid', 'data-promoted', 'aria-label', 'aria-selected']});
+  new MutationObserver(scheduleScan).observe(document.body, {childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['src', 'poster', 'href', 'data-testid', 'data-promoted', 'aria-label', 'aria-pressed', 'aria-selected']});
   function loadAllowed() {
     return open && !document.hidden && navigator.onLine !== false && !feedSwitching && !nativeBusy && !nativeMenu.active && !videoSession && !collecting && !$('.panel').inert && ['all', 'image', 'video'].includes(filter);
   }

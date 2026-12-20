@@ -4,6 +4,15 @@ This is a separately packaged trial edition. Keep the stable extension/ sources
 and the original outputs/x-image-flow folder at their stable version while working
 on this lab. User explicitly requested trying a special version separately.
 
-Use manifest version 2.4.0.23 and version_name 2.4.0-lab.23 for this iteration.
+Use manifest version 2.4.0.24 and version_name 2.4.0-lab.24 for this iteration.
 Publish its versioned ZIP as a GitHub prerelease; do not mark it latest.
 The stable Release remains v2.3.22. Keep local IndexedDB data out of Git.
+
+When X changes its page markup, verify the complete card in Chromium before
+packaging. Run `node tests/collector-x-dom.browser.cjs` from the repository root
+with Playwright installed or `XIF_PLAYWRIGHT` pointing to the installed module.
+Check photo count and order, author and profile link, original post and quote
+ownership, like/unlike and bookmark states, and counts. Include both existing
+DOM markers and the current X markup. Verify actual logged-in X when available,
+and report mock and live results separately. Do not treat visible photos alone
+as a passing compatibility check.
