@@ -7,7 +7,7 @@ const {chromium} = require(process.env.XIF_PLAYWRIGHT || 'playwright');
 const extension = path.resolve(process.env.XIF_TEST_EXTENSION || path.join(__dirname, '../labs/collector/extension'));
 
 const timeline = `<!doctype html><main data-testid="primaryColumn">
-  <div role="article" id="direct">
+  <div role="article" id="direct"><a href="/artist/status/101"></a><article role="none">
     <a href="/artist/status/101"><time datetime="2026-12-20T12:00:00Z">现在</time></a>
     <p data-testid="tweetText">图组说明</p>
     <a href="/artist/status/101/photo/1"><img src="https://pbs.twimg.com/media/first?format=png"></a>
@@ -21,17 +21,17 @@ const timeline = `<!doctype html><main data-testid="primaryColumn">
       <a href="/quoted/status/102/photo/1"><img src="https://pbs.twimg.com/media/third?format=png"></a>
       <button id="quote-like" aria-label="3 次点赞。点赞" aria-pressed="false"></button>
     </article>
-  </div>
+  </article></div>
   <article data-testid="tweet">
     <a href="/classic/status/103"><time>之前</time></a>
     <div data-testid="User-Name"><a href="/classic">Classic</a></div>
     <div data-testid="tweetPhoto"><img src="https://pbs.twimg.com/media/classic?format=png"></div>
     <button data-testid="like" aria-label="14 likes. Like"></button>
   </article>
-  <article role="article">
+  <div role="article"><a href="/videos/status/104"></a><article role="none">
     <a href="/videos/status/104"><time>现在</time></a>
     <div data-testid="videoPlayer"><video></video></div>
-  </article>
+  </article></div>
 </main><script>
   window.actionCounts = {like:0, save:0, quote:0};
   document.getElementById('like').onclick = event => {
@@ -41,7 +41,7 @@ const timeline = `<!doctype html><main data-testid="primaryColumn">
     }
     const active = event.target.getAttribute('aria-pressed') !== 'true';
     event.target.setAttribute('aria-pressed', String(active));
-    event.target.setAttribute('aria-label', active ? '43 次点赞。取消点赞' : '42 次点赞。点赞');
+    event.target.setAttribute('aria-label', active ? '43 次点赞。已点赞' : '42 次点赞。点赞');
   };
   document.getElementById('save').onclick = event => {
     actionCounts.save++;
@@ -184,8 +184,29 @@ async function requireText(locator, pattern) {
     observedRequests.length = 0;
     const pagesBefore = context.pages().length;
     await card.locator('button[title^="添加 X 喜欢"]').click();
-    await page.locator('.apihelp').waitFor({timeout:3000});
+    await page.locator('.apihelp').waitFor({timeout:5000});
     assert.equal(writes, 0);
+    // The timeline remounts the post only when the gallery seeks back.
+    await page.evaluate(() => {
+      document.body.style.height = '8000px';
+      window.scrollTo(0,3200);
+      window.addEventListener('scroll', function mount() {
+        if (scrollY > 500) return;
+        window.removeEventListener('scroll',mount);
+        document.querySelector('main').prepend(window.stalePost);
+      });
+    });
+    await card.locator('button[title^="添加 X 喜欢"]').click();
+    await card.locator('button[title^="取消 X 喜欢"]').waitFor({timeout:5000});
+    assert.equal(await page.evaluate(() => window.actionCounts.like), 3);
+    assert.equal(writes,0);
+    await card.locator('button[title^="取消 X 喜欢"]').click();
+    await card.locator('button[title^="添加 X 喜欢"]').waitFor({timeout:5000});
+    await page.evaluate(() => {
+      window.stalePost.remove();
+      document.body.style.height = '';
+      window.actionCounts.like = 2;
+    });
     await page.evaluate(() => fetch('/i/api/graphql/fixture_id/HomeTimeline', {headers:{authorization:'fixture','x-csrf-token':'fixture'}}).then(r=>r.json()));
     await card.locator('button[title^="添加 X 喜欢"]').click();
     await card.locator('button[title^="取消 X 喜欢"][aria-pressed="true"]').waitFor({timeout:4000});
@@ -198,9 +219,60 @@ async function requireText(locator, pattern) {
     await requireText(card.locator('.author'), /重新出现的原帖/);
     assert.equal(await card.locator('button[title^="取消 X 喜欢"]').getAttribute('aria-pressed'), 'true');
     await page.locator('.card[data-key="104"] .video-play').click({timeout:6000});
-    await page.locator('.videostatus').filter({hasText:'没有可用'}).waitFor({timeout:4000});
+    await page.locator('.videostatus').filter({hasText:'没有可用'}).waitFor({timeout:6500});
     await page.locator('.videoviewer .dismiss').click();
     await page.locator('.card[data-key="104"] .video-play').click();
+    if (sample) {
+      const bytes = (await fs.readFile(sample)).toString('base64');
+      await page.evaluate(b64 => {
+        const v = document.querySelector('main video'), group = v.parentElement;
+        group.removeAttribute('data-testid');
+        group.setAttribute('role','group');
+        group.setAttribute('aria-label','视频');
+        window.playCount = 0;
+        for (let i=0; i<2; i++) {
+          const play = document.createElement('button');
+          play.setAttribute('aria-label','播放');
+          play.onclick = () => {
+            window.playCount++;
+            v.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c=>c.charCodeAt(0))], {type:'video/mp4'}));
+            v.muted = true;
+            v.play();
+          };
+          group.append(play);
+        }
+      },bytes);
+      await page.waitForFunction(() => {
+        const v = document.querySelector('main video');
+        return v.parentElement.matches(':popover-open') && v.currentTime > 0;
+      },null,{timeout:7000});
+      await page.locator('.videoviewer .dismiss').click();
+      assert.equal(await page.evaluate(() => {
+        const v = document.querySelector('main video'), group = v.parentElement;
+        const ok = v.paused && !group.hasAttribute('popover') && window.playCount === 1;
+        group.querySelectorAll('button').forEach(b=>b.remove());
+        group.setAttribute('data-testid','videoPlayer');
+        URL.revokeObjectURL(v.src); v.removeAttribute('src'); v.load();
+        return ok;
+      }),true);
+      await page.locator('.card[data-key="104"] .video-play').click();
+      await page.evaluate(b64 => {
+        const v = document.querySelector('main video');
+        v.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(b64), c=>c.charCodeAt(0))], {type:'video/mp4'}));
+      },bytes);
+      await page.waitForFunction(() => {
+        const v = document.querySelector('main video');
+        return v.matches(':popover-open') && v.controls && v.currentTime > 0;
+      },null,{timeout:6500});
+      await page.locator('.videoviewer .dismiss').click();
+      assert.equal(await page.evaluate(() => {
+        const v = document.querySelector('main video');
+        const restored = !v.controls && !v.hasAttribute('popover') && v.paused;
+        URL.revokeObjectURL(v.src); v.removeAttribute('src'); v.load();
+        return restored;
+      }),true);
+      await page.locator('.card[data-key="104"] .video-play').click();
+    }
     await page.evaluate(url => {
       const video = document.querySelector('main video');
       for (const src of [url.replace('320x180','160x90'),url]) {
@@ -235,7 +307,7 @@ async function requireText(locator, pattern) {
     assert.deepEqual(observedRequests, []);
     assert.deepEqual(pageErrors, []);
     assert.equal(await worker.evaluate(async () => (await XIFLibrary.all('entries')).length), 1);
-    console.log('PASS: delayed rejection, archive, detached like, stale replay, video failover, timeline MP4, zero tabs/navigation');
+    console.log('PASS: nested article, dual play controls, native video playback, delayed rejection, archive, detached like, stale replay, video failover, timeline MP4, zero tabs/navigation');
   } finally {
     await context?.close();
     await fs.rm(profile, {recursive:true, force:true});

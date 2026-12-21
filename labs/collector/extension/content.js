@@ -5,7 +5,9 @@
   host.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none';
   document.documentElement.append(host);
   const root = host.attachShadow({mode: 'open'}), $ = s => root.querySelector(s);
-  const postSelector = 'article, [role="article"], [data-testid="tweet"]';
+  // X wraps its presentational article[role=none] in a semantic article.
+  // A real nested article (quoted tweet) still owns its own media and actions.
+  const postSelector = 'article:not([role="none"]), [role="article"], article[role="none"]:not([role="article"] article), [data-testid="tweet"]:not(article[role="none"])';
   const photoSelector = '[data-testid="tweetPhoto"] img, a[href*="/status/"][href*="/photo/"] img';
   const icons = {
     heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/>',
@@ -17,7 +19,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.28</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.29</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -324,8 +326,8 @@
     const tagged = [...article.querySelectorAll(`[data-testid="${on}"], [data-testid="${off}"]`)].find(owned);
     if (tagged) return {el: tagged, on: tagged.dataset.testid === on};
     const action = kind === 'like'
-      ? /(?:^|[.。]\s*)(?:like|unlike|点赞|取消点赞|いいね|いいねを取り消す)$/i
-      : /(?:^|[.。]\s*)(?:bookmark|add bookmark|remove bookmark|书签|添加书签|移除书签|删除书签|ブックマーク|ブックマークに追加|ブックマークから削除)$/i;
+      ? /(?:^|[.。]\s*)(?:like|liked|unlike|点赞|已点赞|取消点赞|いいね|いいねを取り消す)$/i
+      : /(?:^|[.。]\s*)(?:bookmark|add bookmark|remove bookmark|书签|已添加书签|已加入书签|添加书签|移除书签|删除书签|ブックマーク|ブックマークに追加|ブックマークから削除)$/i;
     const candidates = [...article.querySelectorAll('button[aria-pressed][aria-label], [role="button"][aria-pressed][aria-label]')]
       .filter(node => owned(node) && action.test(node.getAttribute('aria-label').trim()));
     if (candidates.length !== 1) return null;
@@ -671,6 +673,53 @@
   }
   function updateSelection() { for (const g of groups.values()) { const yes = selected.has(g.images[g.index].url); g.pick.classList.toggle('selected', yes); g.pick.textContent = yes ? '✓' : '+'; g.pick.setAttribute('aria-pressed', String(yes)); } $('.selection').disabled = selected.size < 1; $('.selection').textContent = `拼接已选 ${selected.size} 张`; }
   $('.selection').onclick = () => { if (selected.size < 2) toast('再选择一张图片即可拼接'); else openStitch([...selected.values()]); };
+  // X recycles offscreen posts. Seek only in the original feed behind the
+  // fixed gallery, and re-check the numeric post ID before touching a control.
+  let seeking = false;
+  async function locatePost(g, read, active) {
+    const a = g.anchor;
+    const sameFeed = () => open && a && location.href === a.route && !feedSwitching &&
+      a.feed === feedSelected(nativeFeedTab('following'));
+    if (!sameFeed() || seeking || nativeBusy || !active()) return null;
+    const scroller = timelineScroller(), before = scroller.scrollTop;
+    const target = Math.max(0, a.y - scroller.clientHeight * .12);
+    let released = false;
+    function release() {
+      if (released) return;
+      released = true;
+      seeking = false;
+      nativeBusy--;
+      if (sameFeed() && scroller.isConnected) scroller.scrollTo({top:before, behavior:'instant'});
+      scheduleScan();
+    }
+    seeking = true;
+    nativeBusy++;
+    try {
+      scroller.scrollTo({top:target,behavior:'instant'});
+      for (let i=0; i<25 && sameFeed() && active(); i++) {
+        await wait(80);
+        if (!sameFeed() || !active()) break;
+        const article = findArticle(g.id);
+        const value = article && read(article);
+        if (value) return {value, release};
+      }
+    } catch (error) { release(); throw error; }
+    release();
+    return null;
+  }
+  async function recoverControl(g, kind, desired, unavailable) {
+    const located = await locatePost(g, article => nativeControl(article,kind), () => groups.get(g.id) === g);
+    if (!located) return unavailable;
+    try {
+      const control = nativeControl(findArticle(g.id), kind);
+      if (!control) return unavailable;
+      if (control.on === desired) {
+        if (g.reactions.confirmed[kind] === !desired) return unavailable;
+        return {ok:true, state:desired};
+      }
+      return await nativeAction(g.id,kind,desired);
+    } finally { located.release(); }
+  }
   async function socialAction(g, kind) {
     if (g.busy) return;
     const local = nativeControl(findArticle(g.id), kind);
@@ -687,9 +736,11 @@
     g.busy = true; g.likeButton.disabled = g.bookmarkButton.disabled = true;
     try {
 
-      const result = localIsCurrent
+      let result = localIsCurrent
         ? await nativeAction(g.id, kind, desired)
         : await apiAction(g.id, kind, desired);
+      // unavailable means the bridge did not send a write. Never retry an uncertain write.
+      if (result.unavailable && !local) result = await recoverControl(g, kind, desired, result);
       if (result.unavailable) socialHelp(result.error);
       if (!result.ok) throw Error(result.error);
       if (result.state !== desired) throw Error('X 未确认本次操作');
@@ -844,7 +895,7 @@
   });
   window.postMessage({channel: 'xif-video-request'}, location.origin);
   // Pause the hidden X players; our modal is the only player the user sees.
-  document.addEventListener('play', event => { if (open && event.target instanceof HTMLVideoElement && event.target.closest('article')) event.target.pause(); }, true);
+  document.addEventListener('play', event => { if (open && event.target instanceof HTMLVideoElement && event.target !== videoSession?.native && !videoSession?.native?.contains(event.target) && event.target.closest(postSelector) && postOf(event.target.closest(postSelector))?.id !== videoSession?.starting) event.target.pause(); }, true);
   function collectVideos(article, mainPost, found) {
     let containers = [...article.querySelectorAll('[data-testid="videoPlayer"]')];
     if (!containers.length) containers = [...article.querySelectorAll('[data-testid="videoComponent"]')];
@@ -874,6 +925,9 @@
     if (!open || !hiddenReady || !seenReady || nativeBusy || nativeMenu.active) return;
     if (route !== location.href) { route = location.href; if (temporarySeenPage !== route) temporarySeenPage = null; seenDwell.clear(); paintSeen(); encounteredPosts.clear(); seenSkipped.clear(); updateHistoryTabs(); near.disconnect(); groups.clear(); selected.clear(); analysisQueue.length = 0; autoLoader.progress(); layout(true); updateSelection(); $('.scroll').scrollTop = 0; }
     updateFeedBar();
+    const scroller = timelineScroller();
+    const top = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
+    const feed = feedSelected(nativeFeedTab('following'));
     const skipSeen = shouldSkipSeen();
     let changed = false, adsChanged = false;const skippedBefore=seenSkipped.size;
     for (const article of document.querySelectorAll(postSelector)) {
@@ -939,6 +993,9 @@
           if (post.id === mainPost.id && applyNativeSocial(g, article) && filter !== 'all') changed = true;
           updateCard(g);
         }
+        if (post.id === mainPost.id) {
+          g.anchor = {feed, route, y: article.getBoundingClientRect().top - top + scroller.scrollTop};
+        }
       }
     }
     if(seenSkipped.size!==skippedBefore)changed=true;
@@ -952,7 +1009,7 @@
     return open && !document.hidden && navigator.onLine !== false && !feedSwitching && !nativeBusy && !nativeMenu.active && !videoSession && !collecting && !$('.panel').inert && ['all', 'image', 'video'].includes(filter);
   }
   function needsMore() { const el = $('.scroll'); return el.scrollHeight - el.scrollTop - el.clientHeight < Math.max(600, el.clientHeight * (fast ? 1.8 : 1.2)); }
-  async function scrollSource(current) {
+  function timelineScroller() {
     const scrolling = document.scrollingElement || document.documentElement;
     let target = scrolling;
     const primary = document.querySelector('[data-testid="primaryColumn"]') || document.querySelector('main');
@@ -960,6 +1017,11 @@
     for (let parent = start?.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       if (parent.clientHeight > 200 && parent.scrollHeight > parent.clientHeight + 2 && /auto|scroll/.test(getComputedStyle(parent).overflowY)) { target = parent; break; }
     }
+    return target;
+  }
+  async function scrollSource(current) {
+    const scrolling = document.scrollingElement || document.documentElement;
+    const target = timelineScroller();
     const max = Math.max(0, target.scrollHeight - target.clientHeight), before = target.scrollTop;
     const step = Math.max(400, (target === scrolling ? innerHeight : target.clientHeight) * .8);
     if (max > 0 && before >= max - 2) { target.scrollTop = Math.max(0, before - 72); await wait(40); }
@@ -1054,7 +1116,96 @@
   }
   const player = $('.player');
   function videoStatus(text) { $('.videostatus').textContent = text; $('.videostatus').classList.toggle('hidden', !text); }
-  function stopVideo() { videoSession = null; player.onloadedmetadata = null; player.pause(); player.removeAttribute('src'); player.removeAttribute('poster'); player.load(); }
+  function matchingPlayer(article, im) {
+    const videos = [...article.querySelectorAll('video')].filter(v => v.closest(postSelector) === article);
+    const poster = XIFVideo.posterURL(im.preview);
+    const match = poster && videos.find(v => XIFVideo.posterURL(v.poster) &&
+      new URL(v.poster).pathname === new URL(poster).pathname);
+    const video = match || (videos.length === 1 ? videos[0] : videos[im.order-1]);
+    if (!video || (videos.length > 1 && poster && video.poster && !match)) return null;
+    return video.srcObject || video.currentSrc || video.src || video.readyState ? video : null;
+  }
+  async function nativePlayback(session, g, im) {
+    const active = () => videoSession === session;
+    const article = findArticle(g.id);
+    let video = article && matchingPlayer(article, im);
+    if (!video) {
+      let triggered = false;
+      session.starting = g.id;
+      session.reason = g.anchor ? '时间线没有恢复这条推文' : '推文已离开当前信息流';
+      const located = await locatePost(g, a => {
+        const found = matchingPlayer(a, im);
+        if (found) return found;
+        const nodes = [...a.querySelectorAll('video')].filter(v => v.closest(postSelector) === a);
+        const v = nodes.length === 1 ? nodes[0] : nodes.find(node => im.preview && node.poster === im.preview);
+        const shell = v?.closest('[role="group"],[data-testid="videoPlayer"]');
+        if (shell && a.contains(shell) && !shell.querySelector('a[href*="/status/"]') &&
+            (shell.querySelector('button') || v.hasAttribute('poster'))) return shell;
+        const choices = [...a.querySelectorAll('button,[role="button"]')].filter(button =>
+          button.closest(postSelector) === a && !button.closest('a[href]') && button.getClientRects().length &&
+          /^(播放|播放视频|play|play video|再生|動画を再生)$/i.test((button.getAttribute('aria-label') || button.title || button.textContent).trim()));
+        if (!triggered && choices.length && nodes.length <= 1 && choices.every(b => b.closest('[role="group"]') === choices[0].closest('[role="group"]'))) {
+          triggered = true;
+          choices[0].click();
+        }
+        session.reason = triggered ? 'X 播放按钮未返回视频' : nodes.length ? '原帖视频尚未就绪' : '原帖未加载播放器';
+        return null;
+      }, active);
+      session.starting = null;
+      if (!located || !active()) { located?.release(); return false; }
+      session.release = located.release;
+      video = located.value;
+    }
+    session.reason = '无法显示 X 播放器';
+    if (!video.isConnected || video.hasAttribute('popover')) { session.release?.(); return false; }
+    const direct = video instanceof HTMLVideoElement;
+    const media = () => direct ? video : video.querySelector('video');
+    const old = {style:video.getAttribute('style'), controls:video.controls, muted:video.muted};
+    // Keep X's MediaSource attached. A blob: URL cannot be rebound to another player.
+    session.native = video;
+    session.restore = () => {
+      clearInterval(session.watch);
+      media()?.pause();
+      if (video.matches(':popover-open')) video.hidePopover();
+      video.removeAttribute('popover');
+      if (old.style === null) video.removeAttribute('style'); else video.setAttribute('style',old.style);
+      if (direct) { video.controls = old.controls; video.muted = old.muted; }
+      session.native = null;
+      session.release?.();
+    };
+    try {
+      video.setAttribute('popover','manual');
+      video.style.cssText = 'position:fixed!important;inset:76px 0 58px!important;margin:auto!important;width:100vw!important;height:calc(100vh - 134px)!important;max-width:none!important;max-height:none!important;object-fit:contain!important;background:black!important;pointer-events:auto!important;opacity:1!important;visibility:visible!important;border:0!important;padding:0!important';
+      video.showPopover();
+      if (direct) { video.controls = true; video.muted = true; }
+      $('.videotitle').textContent = '视频预览 · X 原生播放器';
+      $('.videoquality').replaceChildren(new Option('自动',''));
+      videoStatus('');
+      session.watch = setInterval(() => {
+        const v = media();
+        if (v && v.currentTime > 0 && !v.paused) {
+          const title = '视频预览 · X 原生播放器 · ' + Math.floor(v.currentTime) + ' 秒';
+          if ($('.videotitle').textContent !== title) $('.videotitle').textContent = title;
+        }
+        if (!video.isConnected || video.error || !video.matches(':popover-open') ||
+            !video.closest(postSelector) || postOf(video.closest(postSelector))?.id !== g.id) {
+          session.restore();
+          session.restore = null;
+          videoStatus('X 播放器已离开时间线，请重新点播放');
+        }
+      },500);
+      const play = [...video.querySelectorAll('button,[role="button"]')].find(b =>
+        !b.closest('a[href]') && b.getClientRects().length && /^(播放|播放视频|play|play video|再生|動画を再生)$/i.test((b.getAttribute('aria-label') || b.title || b.textContent).trim()));
+      if (play) play.click();
+      else media()?.play().catch(() => {});
+      return true;
+    } catch {
+      session.restore();
+      session.restore = null;
+      return false;
+    }
+  }
+  function stopVideo() { videoSession?.restore?.(); videoSession = null; player.onloadedmetadata = null; player.pause(); player.removeAttribute('src'); player.removeAttribute('poster'); player.load(); }
   function playSource(index, resumeTime = 0) {
     const session = videoSession; if (!session) return;
     const source = session.variants[index]; if (!source) return;
@@ -1089,6 +1240,11 @@
     setVideoVariants(session, cached?.variants?.length ? cached.variants : im.variants);
     openModal('.videoviewer');
     if (session.variants.length) { playSource(0); return; }
+    const mounted = findArticle(g.id);
+    const mountedVideo = mounted && matchingPlayer(mounted, im);
+    if (mountedVideo && (mountedVideo.srcObject || mountedVideo.src.startsWith('blob:')) &&
+        await nativePlayback(session,g,im)) return;
+    if (videoSession !== session) return;
     videoStatus('正在读取当前页的视频…');
     window.postMessage({channel: 'xif-video-request', id: g.id}, location.origin);
     for (let i = 0; i < 10; i++) {
@@ -1101,7 +1257,9 @@
         return;
       }
     }
-    videoStatus('当前页没有可用的 MP4，可手动打开原推文播放。');
+    videoStatus('正在定位 X 播放器…');
+    if (await nativePlayback(session,g,im) || videoSession !== session) return;
+    videoStatus((session.reason || 'X 播放器暂不可用') + '，当前页没有可用的 MP4。');
   }
   $('.videoquality').onchange = e => playSource(Number(e.target.value), player.currentTime || 0);
   player.addEventListener('playing', () => videoStatus(''));
@@ -1113,7 +1271,7 @@
     if (next >= 0) playSource(next, player.currentTime || 0);
     else videoStatus('可用清晰度均加载失败，可手动打开原推文');
   });
-  document.addEventListener('visibilitychange', () => { if (document.hidden && videoSession) player.pause(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && videoSession) (videoSession.native?.querySelector('video') || videoSession.native || player).pause?.(); });
   function updateGridModes(n){for(const mode of ['grid','grid3x2','grid2x3'])$('[data-mode="'+mode+'"]').disabled=n!==(mode==='grid'?4:6);}
   function setMode(s, mode) { s.mode = mode; s.seams = []; root.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode)); }
   async function openStitch(images, suggestion, options = {}) {
