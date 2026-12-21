@@ -9,7 +9,7 @@
   function variants(values) {
     const unique = new Map();
     for (const v of Array.isArray(values) ? values.slice(0, 20) : []) {
-      const url = videoURL(v.url); if (!url) continue;
+      const url = videoURL(v?.url); if (!url) continue;
       const dimensions = new URL(url).pathname.match(/\/(\d+)x(\d+)\//);
       unique.set(url, {url, bitrate: Math.max(0, Number(v.bitrate) || 0), width: Number(dimensions?.[1]) || 0, height: Number(dimensions?.[2]) || 0});
     }
@@ -20,8 +20,11 @@
     while (stack.length && steps++ < 40000) {
       const {value, depth} = stack.pop(); if (!value || typeof value !== 'object' || depth > 35) continue;
       const legacy = value.legacy || value, id = String(legacy.id_str || value.rest_id || '');
-      if (/^\d+$/.test(id) && (Array.isArray(legacy.extended_entities?.media) || Number.isSafeInteger(legacy.favorite_count) || Number.isSafeInteger(legacy.bookmark_count) || typeof legacy.favorited === 'boolean' || typeof legacy.bookmarked === 'boolean' || typeof value.bookmarked === 'boolean')) {
-        const media = (legacy.extended_entities?.media || []).slice(0, 8).flatMap((m, index) => {
+      const mediaList = [legacy.extended_entities?.media, value.extended_entities?.media, legacy.entities?.media]
+        .find(items => Array.isArray(items) && items.length);
+      if (/^\d+$/.test(id) && (Array.isArray(mediaList) || Number.isSafeInteger(legacy.favorite_count) || Number.isSafeInteger(legacy.bookmark_count) || typeof legacy.favorited === 'boolean' || typeof legacy.bookmarked === 'boolean' || typeof value.bookmarked === 'boolean')) {
+        const media = (Array.isArray(mediaList) ? mediaList : []).slice(0, 8).flatMap((m, index) => {
+          if (!m) return [];
           if(m.type==='photo'){const url=posterURL(m.media_url_https);return /^https:\/\/pbs\.twimg\.com\/media\/[\w.-]+(?:\?[^#]*)?$/.test(url)?[{type:'photo',url,alt:String(m.ext_alt_text||'推文图片').slice(0,160),width:Math.max(1,Number(m.original_info?.width)||600),height:Math.max(1,Number(m.original_info?.height)||800),order:index+1}]:[];}
           if (!['video', 'animated_gif'].includes(m.type)) return [];
           const sources = variants(m.video_info?.variants), ratio = m.video_info?.aspect_ratio;
@@ -32,7 +35,12 @@
         const state = {};
         if (typeof legacy.favorited === 'boolean') state.like = legacy.favorited;
         const bookmarked = legacy.bookmarked ?? value.bookmarked; if (typeof bookmarked === 'boolean') state.bookmark = bookmarked;
-        if (media.length || Object.keys(counts).length || Object.keys(state).length) records.set(id, {id, media, counts, state});
+        if (media.length || Object.keys(counts).length || Object.keys(state).length) {
+          const old = records.get(id);
+          const richness = list => list.reduce((n,m) => n + (m.variants?.length || 0), list.length * 200);
+          records.set(id, {id, media: old && richness(old.media) > richness(media) ? old.media : media,
+            counts:{...old?.counts,...counts}, state:{...old?.state,...state}});
+        }
       }
       for (const child of Object.values(value)) if (child && typeof child === 'object') stack.push({value: child, depth: depth + 1});
     }

@@ -36,13 +36,36 @@
   function confirmed(json, op) {
     return !!operations[op] && !json?.errors?.length && json?.data?.[operations[op].result] === 'Done';
   }
-  function syncNativeState(group, kind, actual) {
-    if (!actual) return false;
-    const pending = group.apiState?.[kind];
-    if (pending && pending.state !== actual.on) return false;
-    if (pending) delete group.apiState[kind];
-    const changed = group[kind] !== actual.on; group[kind] = actual.on; return changed;
+  // A timeline snapshot is not an acknowledgement. Keep confirmed writes
+  // for this page session, even if the card is removed and later recreated.
+  class Reactions {
+    constructor(limit = 600) {
+      this.limit = limit;
+      this.records = new Map();
+    }
+    bind(id, record = this.records.get(id) || {state:{}, counts:{}, confirmed:{}}) {
+      this.records.delete(id);
+      this.records.set(id, record);
+      if (this.records.size > this.limit) this.records.delete(this.records.keys().next().value);
+      return record;
+    }
+    observe(record, kind, state, count) {
+      if (typeof record.confirmed[kind] === 'boolean') {
+        if (state !== record.confirmed[kind] || Number.isSafeInteger(record.counts[kind])) return false;
+      }
+      const before = record.state[kind], previous = record.counts[kind];
+      if (typeof state === 'boolean') record.state[kind] = state;
+      if (Number.isSafeInteger(count) && count >= 0) record.counts[kind] = count;
+      return before !== record.state[kind] || previous !== record.counts[kind];
+    }
+    confirm(record, kind, state) {
+      const previous = record.state[kind];
+      if (typeof previous === 'boolean' && previous !== state && Number.isSafeInteger(record.counts[kind])) {
+        record.counts[kind] = Math.max(0, record.counts[kind] + (state ? 1 : -1));
+      }
+      record.confirmed[kind] = record.state[kind] = state;
+    }
   }
-  scope.XIFSocial = {operations, operation, template, capture, body, confirmed, syncNativeState};
+  scope.XIFSocial = {operations, operation, template, capture, body, confirmed, Reactions};
   if (typeof module !== 'undefined') module.exports = scope.XIFSocial;
 })(globalThis);

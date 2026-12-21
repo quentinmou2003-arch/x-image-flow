@@ -2,7 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const root=path.join(__dirname,'../labs/collector/extension');
 require(path.join(root,'shared.js'));const store=require(path.join(root,'library-store.js')),zip=require(path.join(root,'archive-zip.js'));
 test('collector lab is a separate valid extension and library page files exist',()=>{
- const m=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));assert.equal(m.version,'2.4.0.27');assert.equal(m.version_name,'2.4.0-lab.27');
+ const m=JSON.parse(fs.readFileSync(path.join(root,'manifest.json'),'utf8'));assert.equal(m.version,'2.4.0.28');assert.equal(m.version_name,'2.4.0-lab.28');
  for(const file of m.content_scripts.flatMap(s=>s.js).concat(['library.html','library.css','library.js','library-store.js','archive-zip.js','native-copy.js']))assert(fs.existsSync(path.join(root,file)),file);
  for(const file of fs.readdirSync(root).filter(f=>f.endsWith('.js')))new Script(fs.readFileSync(path.join(root,file),'utf8'),{filename:file});
 });
@@ -29,4 +29,16 @@ test('archive ZIP preserves Chinese author names, spaces and UTF-8 flags in both
  const name='images/画师 @artist_杜林与流浪者_图01.png',bytes=new Uint8Array(await(await zip.zip([{name,blob:new Blob(['original'])}])).arrayBuffer()),v=new DataView(bytes.buffer),length=v.getUint16(26,true),central=30+length+8;
  assert.equal(new TextDecoder().decode(bytes.subarray(30,30+length)),name);assert.equal(v.getUint16(6,true),0x800);assert.equal(v.getUint32(central,true),0x02014b50);assert.equal(v.getUint16(central+8,true),0x800);
  for(const bad of ['images/a/../b','images/a\u0000.png','images/C:/bad','images//empty','images/trailing.'])await assert.rejects(zip.zip([{name:bad,blob:new Blob(['x'])}]),/文件名/);
+});
+
+test('collector keeps complete video when a partial record follows, ignores invalid media',()=>{
+ const video=require('../labs/collector/extension/video-meta.js');
+ const src='https://video.twimg.com/v/320x180/clip.mp4';
+ const full={rest_id:'12',legacy:{entities:{media:[null,{type:'video',video_info:{variants:[null,{url:src},{url:'https://invalid.test/v.mp4'}]}}]}}};
+ const partial={rest_id:'12',legacy:{favorite_count:2,extended_entities:{media:[{type:'video'}]}}};
+ for(const input of [[full,partial],[partial,full]]){
+   const [item]=video.extract(input);
+   assert.deepEqual(item.media[0].variants.map(v=>v.url),[src]);
+   assert.equal(item.counts.like,2);
+ }
 });

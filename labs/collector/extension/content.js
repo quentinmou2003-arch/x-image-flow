@@ -17,7 +17,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.27</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.28</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -35,7 +35,7 @@
   try { for (const url of JSON.parse(sessionStorage.getItem("xif-copied-v1") || "[]").slice(-2000)) if (typeof url === "string") copied.add(url); } catch {}
   const promotedPosts = new Set();
   let blockAds = true;
-  const groups = new Map(), selected = new Map(), videoMetadata = new Map(), tweetCounts = new Map(), tweetStates = new Map();
+  const groups = new Map(), selected = new Map(), videoMetadata = new Map(), reactions = new XIFSocial.Reactions();
   let returnTarget = null;
   let open = false, density = 320, fast = true, filter = 'all', columns = [], heights = [], route = location.href, feedSwitching = false;
   let scanTimer = 0, toastTimer, rebalanceTimer, lastGalleryScroll = 0, revision = 0, nativeBusy = 0, viewGroup = null, stitchSession = null, focusBefore, videoSession = null;
@@ -135,13 +135,16 @@
   }
   window.addEventListener('message', event => {
     if (event.source !== window || event.origin !== location.origin) return; const msg = event.data;
+    if (msg?.channel === 'xif-native-progress') {
+      const attempt = nativeAttempts.get(msg.id + ':' + msg.kind);
+      if (attempt && attempt.desired === msg.state) attempt.phase = msg.phase;
+      return;
+    }
     if (msg?.channel === 'xif-social-reply') { const reply = socialPending.get(msg.requestId); if (reply) reply(msg.result?.ok === true && typeof msg.result.state === 'boolean' ? {ok: true, state: msg.result.state} : {ok: false, unavailable: msg.result?.unavailable === true, error: String(msg.result?.error || 'X 未确认操作成功').slice(0, 250)}); }
     if (msg?.channel === 'xif-social-template') { const t = XIFSocial.template(msg.template); if (t) saveTemplate(t.operation, t); }
     if (msg?.channel === 'xif-social-forget' && XIFSocial.operations[msg.operation]) saveTemplate(msg.operation, null);
     if (msg?.channel === 'xif-social-state' && /^\d{1,30}$/.test(msg.id) && ['like', 'bookmark'].includes(msg.kind) && typeof msg.state === 'boolean') {
-      const g = groups.get(msg.id); if (!g) return;
-      const counts = tweetCounts.get(g.id); if (typeof g[msg.kind] === 'boolean' && g[msg.kind] !== msg.state && Number.isSafeInteger(counts?.[msg.kind])) counts[msg.kind] = Math.max(0, counts[msg.kind] + (msg.state ? 1 : -1));
-      g[msg.kind] = msg.state; (g.apiState ||= {})[msg.kind] = {state: msg.state, time: Date.now()}; updateSocial(g);
+      confirmReaction(msg.id, msg.kind, msg.state);
     }
   });
   chrome.storage.local.get(TEMPLATE_KEY).then(saved => window.postMessage({channel: 'xif-social-init', templates: Object.values(saved[TEMPLATE_KEY] || {}).slice(0, 4)}, location.origin)).catch(() => {});
@@ -348,34 +351,56 @@
     }
     return undefined;
   }
+  function confirmReaction(id, kind, state) {
+    const g = groups.get(id);
+    const record = reactions.bind(id, g?.reactions);
+    reactions.confirm(record, kind, state);
+    if (!g) return;
+    g[kind] = state;
+    updateSocial(g);
+    if (filter === kind && !g.busy) layout(true);
+  }
   function applyNativeSocial(group, article) {
-    let stateChanged = false;
-    const counts = {...tweetCounts.get(group.id)};
+    if (group.busy) return false;
+    let changed = false;
     for (const kind of ['like', 'bookmark']) {
       const control = nativeControl(article, kind);
-      if (!group.busy && XIFSocial.syncNativeState(group, kind, control)) stateChanged = true;
-      if (group.busy || group.apiState?.[kind]) continue;
-      const count = nativeCount(article, kind, control);
-      if (Number.isSafeInteger(count)) counts[kind] = count;
+      if (reactions.observe(group.reactions, kind, control?.on, nativeCount(article, kind, control))) changed = true;
     }
-    if (Object.keys(counts).length) tweetCounts.set(group.id, counts);
-    return stateChanged;
+    Object.assign(group, group.reactions.state);
+    if (changed && group.likeButton) updateSocial(group);
+    return changed;
   }
+  const nativeAttempts = new Map();
   async function nativeAction(id, kind, desired) {
     if (!/^\d+$/.test(id) || !['like', 'bookmark'].includes(kind) || typeof desired !== 'boolean') return {ok: false, error: '无效的推文操作'};
     const control = nativeControl(findArticle(id), kind);
     if (!control) return {ok: false, error: 'X 按钮尚未载入，请打开原推文重试'};
     if (control.on === desired) return {ok: true, state: desired};
+    const key = id + ':' + kind;
+    const attempt = {desired, phase:'unknown'};
+    nativeAttempts.set(key, attempt);
     nativeBusy++;
     try {
       control.el.click();
       let stable = 0;
-      for (let i = 0; i < 32; i++) {
-        await wait(100); const actual = nativeControl(findArticle(id), kind);
-        if (actual?.on === desired) { if (++stable >= 7) return {ok: true, state: desired}; } else stable = 0;
+      for (let i = 0; i < 150; i++) {
+        await wait(100);
+        if (attempt.phase === 'confirmed') return {ok:true, state:desired};
+        if (attempt.phase === 'failed') {
+          // X can keep the optimistic icon around after rejecting the request.
+          confirmReaction(id, kind, !desired);
+          return {ok:false, error:'X 未确认操作，未触发自动收图'};
+        }
+        // Once a request is observed, the optimistic button is not proof of success.
+        if (attempt.phase === 'pending') continue;
+        const actual = nativeControl(findArticle(id), kind);
+        stable = actual?.on === desired ? stable + 1 : 0;
+        if (stable >= 7) return {ok:true, state:desired};
+        if (i >= 31) break;
       }
-      return {ok: false, error: '未能确认 X 状态，请打开原推文检查后重试'};
-    } finally { nativeBusy--; }
+      return {ok:false, error:'未能确认 X 状态，请打开原推文检查后重试'};
+    } finally { nativeAttempts.delete(key); nativeBusy--; }
   }
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id) return;
@@ -596,7 +621,7 @@
     for (const kind of ['like', 'bookmark']) {
       const b = g[kind + 'Button']; b.classList.toggle('on', g[kind] === true); b.setAttribute('aria-pressed', String(g[kind] === true));
       b.title = `${g[kind] ? '取消' : '添加'} X ${kind === 'like' ? '喜欢' : '书签'}（整条推文）`;
-      const count = tweetCounts.get(g.id)?.[kind], label = kind === 'like' ? '喜欢' : '书签';
+      const count = g.reactions.counts[kind], label = kind === 'like' ? '喜欢' : '书签';
       let badge = b.querySelector('.tweet-count'); if (!badge) { badge = document.createElement('span'); badge.className = 'tweet-count'; b.append(badge); }
       badge.textContent = Number.isSafeInteger(count) ? (count >= 10000 ? `${Number((count / 10000).toFixed(1))}万` : count.toLocaleString('zh-CN')) : '—';
       badge.title = Number.isSafeInteger(count) ? `${label} ${count.toLocaleString('zh-CN')}` : 'X 暂未返回此推文的数量';
@@ -649,9 +674,9 @@
   async function socialAction(g, kind) {
     if (g.busy) return;
     const local = nativeControl(findArticle(g.id), kind);
-    const confirmed = g.apiState?.[kind];
-    const localIsCurrent = local && (!confirmed || local.on === confirmed.state);
-    if (localIsCurrent) g[kind] = local.on;
+    const confirmed = g.reactions.confirmed[kind];
+    const localIsCurrent = local && (confirmed === undefined || local.on === confirmed);
+    if (localIsCurrent) g.reactions.state[kind] = g[kind] = local.on;
     const desired = g[kind] !== true;
     if (kind === 'like' && desired && autoCopy && collecting) { toast('上一组还在复制，请稍候；当前推文尚未点赞'); return; }
     let confirmCopy, failCopy, copyTask;
@@ -662,20 +687,23 @@
     g.busy = true; g.likeButton.disabled = g.bookmarkButton.disabled = true;
     try {
 
-      const previousState = g[kind], previousCount = tweetCounts.get(g.id)?.[kind];
       const result = localIsCurrent
         ? await nativeAction(g.id, kind, desired)
         : await apiAction(g.id, kind, desired);
       if (result.unavailable) socialHelp(result.error);
       if (!result.ok) throw Error(result.error);
-      const counts = tweetCounts.get(g.id); if (counts && Number.isSafeInteger(previousCount) && counts[kind] === previousCount && previousState !== result.state) counts[kind] = Math.max(0, previousCount + (result.state ? 1 : -1));
-      g[kind] = result.state;
-      (g.apiState ||= {})[kind] = {state: result.state, time: Date.now()};
-      updateSocial(g);
+      if (result.state !== desired) throw Error('X 未确认本次操作');
+      confirmReaction(g.id, kind, result.state);
       if (!['all', 'image', 'video'].includes(filter)) layout(true);
       $('.apihelp')?.classList.add('hidden');
       if (confirmCopy && result.state !== true) failCopy(Error('点赞未确认成功，未自动复制')); else confirmCopy?.();
-      if(kind==='like'&&desired&&result.state===true&&autoArchive&&photosOf(g).length)await enqueueArchive(g).catch(e=>toast('点赞已保留，保存队列未写入：'+e.message+'；请点卡片收下重试'));
+      if (kind === 'like' && desired && autoArchive && photosOf(g).length) {
+        try { await enqueueArchive(g); }
+        catch (error) {
+          toast('点赞已保留，保存队列未写入：' + error.message + '；请点卡片收下重试');
+          return;
+        }
+      }
       if (!copyTask) toast(`${kind === 'like' ? (desired ? '已喜欢' : '已取消喜欢') : (desired ? '已添加书签' : '已取消书签')} · X 推文状态已更新`);
     } catch (e) { failCopy?.(e); toast(e.message); }
     finally { if (copyTask) await copyTask; g.busy = false; g.likeButton.disabled = g.bookmarkButton.disabled = false; scheduleScan(); }
@@ -793,15 +821,16 @@
           if (before !== visible(g)) adsChanged = true;
         }
       }
-      const counts = {...tweetCounts.get(record.id)};
-      for (const kind of ['like', 'bookmark']) if (Number.isSafeInteger(record.counts?.[kind]) && record.counts[kind] >= 0) counts[kind] = record.counts[kind];
-      tweetCounts.delete(record.id); tweetCounts.set(record.id, counts);
-      const states = {...tweetStates.get(record.id)};
-      for (const kind of ['like', 'bookmark']) if (typeof record.state?.[kind] === 'boolean') states[kind] = record.state[kind];
-      tweetStates.delete(record.id); tweetStates.set(record.id, states);
-      const existing = groups.get(record.id); if (existing) {
-        for (const kind of ['like', 'bookmark']) if (!existing.busy && typeof states[kind] === 'boolean' && (!existing.apiState?.[kind] || Date.now() - existing.apiState[kind].time > 5000)) { existing[kind] = states[kind]; if (existing.apiState) delete existing.apiState[kind]; }
-        updateSocial(existing);
+      const existing = groups.get(record.id);
+      if (!existing?.busy && (record.state || record.counts)) {
+        const current = reactions.bind(record.id, existing?.reactions);
+        for (const kind of ['like','bookmark']) {
+          reactions.observe(current, kind, record.state?.[kind], record.counts?.[kind]);
+        }
+        if (existing) {
+          Object.assign(existing, current.state);
+          updateSocial(existing);
+        }
       }
       const photos=record.media.slice(0,8).filter(m=>m?.type==='photo').flatMap(m=>{try{const url=XIF.mediaURL(m.url);return [{url,preview:XIF.mediaURL(url,'small'),alt:String(m.alt||'推文图片').slice(0,160),width:Math.min(32767,Math.max(1,Number(m.width)||600)),height:Math.min(32767,Math.max(1,Number(m.height)||800)),order:Math.min(8,Math.max(1,Number(m.order)||1))}];}catch{return [];}});
       if(photos.length){photoMetadata.delete(record.id);photoMetadata.set(record.id,photos);}
@@ -811,8 +840,6 @@
     if (adsChanged) refreshVisibility();
     while(photoMetadata.size>600)photoMetadata.delete(photoMetadata.keys().next().value);
     while (videoMetadata.size > 600) videoMetadata.delete(videoMetadata.keys().next().value);
-    while (tweetCounts.size > 600) tweetCounts.delete(tweetCounts.keys().next().value);
-    while (tweetStates.size > 600) tweetStates.delete(tweetStates.keys().next().value);
     scheduleScan();
   });
   window.postMessage({channel: 'xif-video-request'}, location.origin);
@@ -889,7 +916,8 @@
           g.promoted = promotedPosts.has(post.id) || (post.id === mainPost.id && advertised); g.adOnly = advertised; g.sources = new Map([[mainPost.id, advertised]]);
           g.postedAt=pictureTime(article,post); g.description = pictureDescription(article, post, mainPost);
           applyPostAuthor(g, postAuthor(article, post, mainPost));
-          Object.assign(g, tweetStates.get(post.id) || {});
+          g.reactions = reactions.bind(post.id);
+          Object.assign(g, g.reactions.state);
           if (post.id === mainPost.id) applyNativeSocial(g, article);
           groups.set(g.id, g); makeCard(g); if (visible(g)) place(g); changed = true;
         } else {
@@ -1030,6 +1058,8 @@
   function playSource(index, resumeTime = 0) {
     const session = videoSession; if (!session) return;
     const source = session.variants[index]; if (!source) return;
+    session.tried.add(source.url);
+    $('.videoquality').value = String(index);
     session.source = source.url; player.pause(); player.src = source.url;
     player.onloadedmetadata = () => { if (videoSession === session && session.source === source.url && resumeTime > 0) player.currentTime = Math.min(resumeTime, Number.isFinite(player.duration) ? Math.max(0, player.duration - .1) : resumeTime); };
     videoStatus('正在加载视频…');
@@ -1049,7 +1079,7 @@
   async function openVideo(g) {
     stopVideo(); const im = g.images[g.index]; if (im.type !== 'video') return;
     const cached = (videoMetadata.get(g.id) || []).find(m => m.key === im.key || (m.poster && im.preview && new URL(m.poster).pathname === new URL(im.preview).pathname));
-    const session = videoSession = {variants: [], source: ''};
+    const session = videoSession = {variants: [], source: '', tried: new Set()};
     $('.videogifcopy').classList.toggle('hidden', !im.gif); $('.videogifcopy').onclick = () => copyGIF(g, $('.videogifcopy'), im);
     $('.videotitle').textContent = im.gif ? 'GIF 动图' : '视频预览'; $('.videoorigin').href = g.href;
     const origin = $('.videoorigin');
@@ -1076,7 +1106,13 @@
   $('.videoquality').onchange = e => playSource(Number(e.target.value), player.currentTime || 0);
   player.addEventListener('playing', () => videoStatus(''));
   player.addEventListener('waiting', () => { if (videoSession?.source) videoStatus('正在缓冲…'); });
-  player.addEventListener('error', () => { if (videoSession?.source) videoStatus('视频加载失败，可切换清晰度或打开原推文'); });
+  player.addEventListener('error', () => {
+    const session = videoSession;
+    if (!session?.source || player.src !== session.source || !player.error) return;
+    const next = session.variants.findIndex(v => !session.tried.has(v.url));
+    if (next >= 0) playSource(next, player.currentTime || 0);
+    else videoStatus('可用清晰度均加载失败，可手动打开原推文');
+  });
   document.addEventListener('visibilitychange', () => { if (document.hidden && videoSession) player.pause(); });
   function updateGridModes(n){for(const mode of ['grid','grid3x2','grid2x3'])$('[data-mode="'+mode+'"]').disabled=n!==(mode==='grid'?4:6);}
   function setMode(s, mode) { s.mode = mode; s.seams = []; root.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode)); }

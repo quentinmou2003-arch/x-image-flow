@@ -76,12 +76,36 @@ async function requireText(locator, pattern) {
       fast:false, autoCopy:false, autoArchive:false,
       'xif-social-templates-v1': {FavoriteTweet: {path:'/i/api/graphql/fixture_id/FavoriteTweet'}},
     }));
+    // Keep synthetic photos inside the test worker. Exercise the real queue,
+    // IndexedDB, offscreen PNG conversion and metadata without a Drive account.
+    await worker.evaluate(() => {
+      const original = self.fetch;
+      self.fetch = async (input, init) => {
+        const url = new URL(input.url || input, location.href);
+        if (url.hostname !== 'pbs.twimg.com') return original.call(self, input, init);
+        const canvas = new OffscreenCanvas(100, 100);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = url.pathname.includes('first') ? '#123456' : '#abcdef';
+        ctx.fillRect(0,0,100,100);
+        return new Response(await canvas.convertToBlob({type:'image/png'}));
+      };
+    });
     const recoveredVideo = 'https://video.twimg.com/ext_tw_video/104/pu/vid/320x180/fixture.mp4';
     let writes = 0;
-    await context.route('https://x.com/**', route => {
+    await context.route('https://api.x.com/graphql/**', route => route.fulfill({
+      headers:{'access-control-allow-origin':'https://x.com'},
+      json:{data:{tweet:{rest_id:'104',legacy:{entities:{media:[{
+        type:'video',video_info:{variants:[{url:recoveredVideo.replace('fixture.mp4','from-timeline.mp4')}]}
+      }]}}}}}
+    }));
+    await context.route('https://x.com/**', async route => {
       const url = new URL(route.request().url());
       if (url.pathname.endsWith('/FavoriteTweet')) {
         assert.equal(route.request().postDataJSON().variables.tweet_id, '101');
+        if (url.pathname.includes('reject_id')) {
+          await new Promise(resolve => setTimeout(resolve, 1050));
+          return route.fulfill({json:{errors:[{message:'rejected'}]}});
+        }
         writes++;
         return route.fulfill({json:{data:{favorite_tweet:'Done'}}});
       }
@@ -90,7 +114,7 @@ async function requireText(locator, pattern) {
     });
     await context.route('https://pbs.twimg.com/**', route => route.fulfill({status: 404}));
     const sample = process.env.XIF_TEST_VIDEO;
-    await context.route('https://video.twimg.com/**', route => sample
+    await context.route('https://video.twimg.com/**', route => route.request().url().includes('160x90') ? route.fulfill({status:404}) : sample
       ? route.fulfill({path: sample, contentType: 'video/mp4'})
       : route.fulfill({status: 404}));
     const page = await context.newPage();
@@ -104,10 +128,42 @@ async function requireText(locator, pattern) {
     assert.equal(await page.locator('.card').count(), 4);
     await requireText(card.getByRole('button', {name:/^喜欢/}), /42/);
     const like = card.locator('button[title^="添加 X 喜欢"]');
+    await worker.evaluate(() => chrome.storage.local.set({autoArchive:true}));
+    await page.evaluate(() => {
+      const button = document.getElementById('like');
+      button.addEventListener('click', async () => {
+        await fetch('/i/api/graphql/reject_id/FavoriteTweet',{
+          method:'POST', body:JSON.stringify({variables:{tweet_id:'101'}})
+        });
+        button.setAttribute('aria-pressed','false');
+        button.setAttribute('aria-label','42 次点赞。点赞');
+        window.rejected = true;
+      }, {once:true});
+    });
+    await like.click();
+    await page.waitForFunction(() => window.rejected);
+    await page.locator('.toast').filter({hasText:'X 未确认'}).waitFor({timeout:3000});
+    assert.equal(await worker.evaluate(async () => (await XIFLibrary.all('jobs')).length), 0);
+    await page.evaluate(() => window.actionCounts.like = 0);
     await like.click();
     await card.locator('button[title^="取消 X 喜欢"][aria-pressed="true"]').waitFor();
     await requireText(card.locator('button[title^="取消 X 喜欢"]'), /43/);
     await card.locator('button[title^="取消 X 喜欢"]').click();
+    const saved = await worker.evaluate(async () => {
+      for (let i=0;i<100;i++) {
+        const job = await XIFLibrary.read('jobs','101');
+        if (job?.state === 'saved') return XIFLibrary.read('entries','101');
+        if (job?.error) throw Error(job.error);
+        await new Promise(resolve => setTimeout(resolve,100));
+      }
+      throw Error('queue timed out');
+    });
+    assert.equal(saved.href,'https://x.com/i/web/status/101');
+    assert.equal(saved.authorURL,'https://x.com/artist');
+    assert.match(saved.author,/artist/);
+    assert.equal(new Set(saved.photos.map(p=>p.hash)).size,2);
+    assert.equal(saved.presentation.photos.length,2);
+    assert.deepEqual(saved.photos.map(p=>new URL(p.url).pathname), ['/media/first','/media/second']);
     await card.locator('button[title^="添加 X 喜欢"][aria-pressed="false"]').waitFor();
     await requireText(card.locator('button[title^="添加 X 书签"]'), /7/);
     await card.locator('button[title^="添加 X 书签"]').click();
@@ -145,17 +201,41 @@ async function requireText(locator, pattern) {
     await page.locator('.videostatus').filter({hasText:'没有可用'}).waitFor({timeout:4000});
     await page.locator('.videoviewer .dismiss').click();
     await page.locator('.card[data-key="104"] .video-play').click();
-    await page.evaluate(url => { document.querySelector('main video').src = url; }, recoveredVideo);
+    await page.evaluate(url => {
+      const video = document.querySelector('main video');
+      for (const src of [url.replace('320x180','160x90'),url]) {
+        const source = document.createElement('source');
+        source.src = src;
+        video.append(source);
+      }
+    }, recoveredVideo);
     await page.locator(`.player[src="${recoveredVideo}"]`).waitFor({timeout:14000});
     if (sample) {
       await page.waitForFunction(() => document.getElementById('x-image-flow').shadowRoot.querySelector('.player').currentTime > 0);
     }
+    await page.locator('.videoviewer .dismiss').click();
+    // A stale response can arrive long after the old five-second guard expired.
+    await page.waitForTimeout(5100);
+    await page.evaluate(() => window.postMessage({channel:'xif-video-v1', records:[
+      {id:'101', media:[], counts:{like:42,bookmark:7}, state:{like:false,bookmark:false}}
+    ]}, location.origin));
+    await page.waitForTimeout(200);
+    for (const [label, count] of [['喜欢','43'], ['书签','8']]) {
+      const control = card.getByRole('button',{name:new RegExp('^'+label)});
+      assert.equal(await control.getAttribute('aria-pressed'), 'true', label+' reverted after replay');
+      assert.match(await control.textContent(),new RegExp(count));
+    }
+    await page.evaluate(() => fetch('https://api.x.com/graphql/fixture_id/HomeTimeline').then(r => r.json()));
+    await page.locator('.card[data-key="104"] .video-play').click();
+    await page.locator('.player[src$="from-timeline.mp4"]').waitFor({timeout:4000});
+    await page.locator('.videoviewer .dismiss').click();
     assert.equal(new URL(page.url()).pathname, '/home');
     assert.equal(context.pages().length, pagesBefore);
     assert.equal(opened, 0);
     assert.deepEqual(observedRequests, []);
     assert.deepEqual(pageErrors, []);
-    console.log('PASS: in-place like, stale state, missing and delayed video, zero tabs/navigation');
+    assert.equal(await worker.evaluate(async () => (await XIFLibrary.all('entries')).length), 1);
+    console.log('PASS: delayed rejection, archive, detached like, stale replay, video failover, timeline MP4, zero tabs/navigation');
   } finally {
     await context?.close();
     await fs.rm(profile, {recursive:true, force:true});

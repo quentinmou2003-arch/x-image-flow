@@ -1,7 +1,8 @@
 const fs=require('fs'),vm=require('vm'),assert=require('assert/strict');
 const filePath=require('path'),test=require('node:test');
-const api=require('../extension/social-protocol.js');
-const source=fs.readFileSync(filePath.join(__dirname,'../extension/social-bridge.js'),'utf8');
+for (const edition of ['../extension','../labs/collector/extension']) {
+const api=require(edition+'/social-protocol.js');
+const source=fs.readFileSync(filePath.join(__dirname,edition,'social-bridge.js'),'utf8');
 const origin='https://x.com',path=op=>`/i/api/graphql/abcdefgh1234/${op}`;
 const auth={authorization:'Bearer PRIVATE_TEST_TOKEN','x-csrf-token':'PRIVATE_CSRF','x-twitter-auth-type':'OAuth2Session'};
 const success=op=>({data:{[api.operations[op].result]:'Done'}});
@@ -19,7 +20,7 @@ function fixture(){
  vm.createContext(ctx);vm.runInContext(source,ctx);
  return {window,messages,calls,XHR,setResponse:(status,json)=>{nextStatus=status;nextJSON=json},rejectNext:()=>nextReject=true,write:async(id,kind,desired)=>{const requestId='req-'+Math.random();window.postMessage({channel:'xif-social-write',requestId,id,kind,desired});await delay();return messages.find(m=>m.channel==='xif-social-reply'&&m.requestId===requestId)?.result}};
 }
-test('web social API learns requests without exporting credentials and confirms writes',async()=>{
+test(edition+' web social API learns requests without exporting credentials and confirms writes',async()=>{
  const f=fixture();
  assert((await f.write('123','like',true)).unavailable);assert.equal(f.calls.length,0,'unavailable sends no write');
  for(const op of Object.keys(api.operations)){
@@ -46,11 +47,29 @@ test('web social API learns requests without exporting credentials and confirms 
  assert.equal(api.template({path:path('FavoriteTweet'),queryId:'different'}),null);
  assert.equal(api.template({path:path('FavoriteTweet'),authorization:'secret'}).authorization,undefined);
  assert(!(await h.write('not-an-id','like',true)).ok);
+ if (api.Reactions) {
+   const ledger = new api.Reactions(), record = ledger.bind('123');
+   for (const kind of ['like','bookmark']) {
+     ledger.observe(record,kind,false,7);
+     ledger.confirm(record,kind,true);
+     ledger.confirm(record,kind,true);
+     ledger.observe(record,kind,true,8);
+     ledger.observe(ledger.bind('123'),kind,false,7);
+     assert.equal(record.state[kind],true);
+     assert.equal(record.counts[kind],8);
+     ledger.confirm(record,kind,false);
+     ledger.observe(record,kind,true,8);
+     assert.equal(record.state[kind],false);
+     assert.equal(record.counts[kind],7);
+   }
+ } else {
  const group={like:true,apiState:{like:{state:true,time:0}}};
  assert.equal(api.syncNativeState(group,'like',{on:false}),false);assert.equal(group.like,true,'old native button cannot undo a confirmed API write');
  api.syncNativeState(group,'like',{on:true});assert.equal(group.apiState.like,undefined);
  assert(api.syncNativeState(group,'like',{on:false}));assert.equal(group.like,false,'native updates work once reconciled');
- const records=require('../extension/video-meta.js').extract({rest_id:'987',legacy:{favorited:true,bookmarked:false}});
+ }
+ const records=require(edition+'/video-meta.js').extract({rest_id:'987',legacy:{favorited:true,bookmarked:false}});
  assert.deepEqual(records[0].state,{like:true,bookmark:false});
  console.log('PASS all four operations, fetch/XHR/Request learning, stored templates, credentials isolation, fresh CSRF, server errors, no retries, invalidation and input allowlist');
 });
+}

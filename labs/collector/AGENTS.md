@@ -4,7 +4,7 @@ This is a separately packaged trial edition. Keep the stable extension/ sources
 and the original outputs/x-image-flow folder at their stable version while working
 on this lab. User explicitly requested trying a special version separately.
 
-Use manifest version 2.4.0.27 and version_name 2.4.0-lab.27 for this iteration.
+Use manifest version 2.4.0.28 and version_name 2.4.0-lab.28 for this iteration.
 Publish its versioned ZIP as a GitHub prerelease; do not mark it latest.
 The stable Release remains v2.3.22. Keep local IndexedDB data out of Git.
 
@@ -21,3 +21,5 @@ fixture playback by setting `XIF_TEST_VIDEO` to the test MP4 path.
 Verify actual logged-in X when available,
 and report mock and live results separately. Do not treat visible photos alone
 as a passing compatibility check.
+
+Run node tests/verify-collector.cjs with XIF_TEST_VIDEO and XIF_PLAYWRIGHT before packaging. It requires actual local MP4 playback. XIF_TEST_EXTENSION may select the configured installation for a second pass.

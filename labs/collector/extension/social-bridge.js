@@ -17,6 +17,16 @@
     for (const key of allowedHeaders) { const val = headers.get(key); if (val) filtered[key] = val; }
     if (filtered.authorization && filtered['x-csrf-token']) auth = filtered;
   }
+  function track(captured) {
+    const op = api.operations[captured.template.operation];
+    const info = {id: captured.id, kind: op.kind, state: op.state};
+    emit({channel:'xif-native-progress', ...info, phase:'pending'});
+    return json => {
+      const ok = api.confirmed(json, captured.template.operation);
+      if (ok) learned(captured, json);
+      emit({channel:'xif-native-progress', ...info, phase:ok ? 'confirmed' : 'failed'});
+    };
+  }
   function learned(captured, json) {
     if (!captured || !api.confirmed(json, captured.template.operation)) return;
     templates.set(captured.template.operation, captured.template);
@@ -34,8 +44,13 @@
     if (body == null && input instanceof Request) { try { body = await input.clone().text(); } catch { return; } }
     if (typeof body !== 'string' || body.length > 100000) return;
     const captured = api.capture(url, body, location.origin); if (!captured) return;
-    const r = await response; if (!r.ok) return;
-    try { learned(captured, await r.clone().json()); } catch { /* Keep the original X request unaffected. */ }
+    const finish = track(captured);
+    let json;
+    try {
+      const r = await response;
+      if (r.ok) json = await r.clone().json();
+    } catch { /* X handles its own request errors. */ }
+    finish(json);
   }
   window.fetch = function(input, init) {
     // Clone a Request before fetch consumes its body.
@@ -56,10 +71,16 @@
     if (info && relevant(info.url)) {
       remember(info.headers);
       const captured = info.method === 'POST' && typeof body === 'string' && body.length <= 100000 ? api.capture(info.url, body, location.origin) : null;
-      if (captured) this.addEventListener('load', () => {
-        if (this.status < 200 || this.status >= 300) return;
-        try { learned(captured, this.responseType === 'json' ? this.response : JSON.parse(this.responseText)); } catch {}
-      }, {once: true});
+      if (captured) {
+        const finish = track(captured);
+        this.addEventListener('loadend', () => {
+          let json;
+          try {
+            if (this.status >= 200 && this.status < 300) json = this.responseType === 'json' ? this.response : JSON.parse(this.responseText);
+          } catch {}
+          finish(json);
+        }, {once:true});
+      }
     }
     return Reflect.apply(originalSend, this, [body]);
   };

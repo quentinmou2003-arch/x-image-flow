@@ -6,7 +6,11 @@
   if (!api || window.__xifVideoBridge) return; window.__xifVideoBridge = true;
   const emit = records => window.postMessage({channel: 'xif-video-v1', records}, location.origin);
   function relevant(value) {
-    try { const u = new URL(value, location.href); return u.origin === location.origin && /^\/i\/api\/(graphql\/|2\/timeline\/)/.test(u.pathname); } catch { return false; }
+    try {
+      const u = new URL(value, location.href);
+      if (u.origin === 'https://api.x.com') return /^\/(graphql|2\/timeline)\//.test(u.pathname);
+      return u.origin === location.origin && /^\/i\/api\/(graphql|2\/timeline)\//.test(u.pathname);
+    } catch { return false; }
   }
   function consume(json) {
     try {
@@ -40,7 +44,7 @@
     if (event.source === window && event.origin === location.origin && event.data?.channel === 'xif-video-request') {
       if (event.data.id != null) {
         const record = cache.get(event.data.id);
-        if (record) emit([record]);
+        if (record) emit([{id: record.id, media: record.media}]);
         return;
       }
       const all = [...cache.values()]; for (let i = 0; i < all.length; i += 100) emit(all.slice(i, i + 100));
