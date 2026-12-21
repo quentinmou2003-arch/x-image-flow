@@ -2,7 +2,6 @@
 (() => {
   'use strict';
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const atDetail = s => location.origin === new URL(s.originalURL).origin && location.pathname.match(/^\/(?:[A-Za-z0-9_]{1,15}|i\/web)\/status\/(\d+)\/?$/)?.[1] === s.g.id;
   const shown = el => el.isConnected && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
   const popups = () => [...document.querySelectorAll('[data-testid="Dropdown"], [role="menu"], [role="dialog"]')]
     .filter(shown).filter((el, _, all) => !all.some(parent => parent !== el && parent.contains(el)));
@@ -13,23 +12,29 @@
     async open(g, anchor) {
       if (this.session) { const same = this.session.anchor === anchor; this.close(); if (same) return; }
       if (popups().length) throw Error('请先关闭 X 当前的菜单或弹窗');
-      const s = this.session = {g, anchor, anchorRect: anchor.getBoundingClientRect(), originalURL: location.href, originalState: history.state, scroll: [scrollX, scrollY], styles: new Map(), listeners: new Map(), before: new Set(popups()), awaiting: true};
+      const s = this.session = {g, anchor, anchorRect: anchor.getBoundingClientRect(), originalURL: location.href, styles: new Map(), listeners: new Map(), before: new Set(popups()), awaiting: true};
       this.hooks.busy(true); anchor.setAttribute('aria-expanded', 'true');
       try {
-        let article = this.hooks.article(g.id);
-        if (!article) {
+        const findMore = article => {
+          const controls = [...article.querySelectorAll('[data-testid="caret"],button,[role="button"]')]
+            .filter(el => el.closest(this.hooks.postSelector) === article && shown(el) &&
+              !el.matches(':disabled,[aria-disabled="true"]') && !el.closest('a[href]'));
+          return controls.find(el => el.dataset.testid === 'caret') ||
+            controls.find(el => /^(更多|更多选项|更多操作|更多選項|更多動作|More|More options|More actions|もっと見る|その他)$/i.test(
+              (el.getAttribute('aria-label') || el.title || '').trim()));
+        };
+        const article = this.hooks.article(g.id);
+        s.caret = article && findMore(article);
+        if (!s.caret) {
           this.hooks.loading?.();
-          // Same-tab routing lets X fetch the original tweet with its own login and API.
-          s.detailURL = `${location.origin}/i/web/status/${g.id}`;
-          history.replaceState(history.state, '', s.detailURL);
-          window.dispatchEvent(new PopStateEvent('popstate', {state: history.state}));
-          for (let i = 0; i < 100 && this.session === s; i++) { await pause(100); article = this.hooks.article(g.id); if (article) break; }
+          const result = await this.hooks.locate(g, findMore, () => this.session === s, 1);
+          if (this.session !== s) { result?.release(); return; }
+          s.release = result?.release;
+          s.caret = result?.value;
         }
-        if (this.session !== s) return;
-        // Match the original tweet, never use the enclosing quote/retweet's caret.
-        const postSelector = this.hooks.postSelector || 'article[data-testid="tweet"]';
-        s.caret = [...(article?.querySelectorAll('[data-testid="caret"]') || [])].find(el => el.closest(postSelector) === article);
-        if (!s.caret) throw Error('X 原帖菜单暂未载入，请稍后再试');
+        if (!s.caret || !s.caret.isConnected || location.href !== s.originalURL ||
+            s.caret.closest(this.hooks.postSelector) !== this.hooks.article(g.id))
+          throw Error('当前时间线找不到这条原帖的更多按钮，可重试或点卡片上的「原推文」');
         s.caret.click();
         for (let i = 0; i < 40 && this.session === s; i++) {
           await pause(75); const menus = popups().filter(el => !s.before.has(el));
@@ -44,7 +49,7 @@
     refresh(s) {
       if (this.session !== s) return;
       // Navigation selected from X's own menu belongs to X; do not overwrite it.
-      if (s.detailURL ? !atDetail(s) : location.href !== s.originalURL) { this.close(false); this.hooks.navigate?.(); return; }
+      if (location.href !== s.originalURL) { this.close(); this.hooks.navigate?.(); return; }
       const list = popups().filter(el => !s.before.has(el));
       if (!list.length) {
         if (!s.awaiting && !s.closeTimer) s.closeTimer = setTimeout(() => { s.closeTimer = null; if (!popups().some(el => !s.before.has(el))) this.close(); }, 900);
@@ -90,7 +95,7 @@
       }
       menu.append(footer); s.footers ||= []; s.footers.push(footer);
     }
-    close(restore = true) {
+    close() {
       const s = this.session; if (!s) return; this.session = null;
       clearInterval(s.timer); clearTimeout(s.closeTimer);
       // Let X close the real menu; keep X's own dialog handlers and confirmations.
@@ -103,11 +108,7 @@
         if (old.popover === null) el.removeAttribute('popover'); else el.setAttribute('popover', old.popover);
         if (old.style === null) el.removeAttribute('style'); else el.setAttribute('style', old.style);
       }
-      if (restore && s.detailURL && atDetail(s)) {
-        history.replaceState(s.originalState, '', s.originalURL);
-        window.dispatchEvent(new PopStateEvent('popstate', {state: s.originalState}));
-        window.scrollTo(...s.scroll);
-      }
+      s.release?.();
       s.anchor.setAttribute('aria-expanded', 'false'); this.hooks.busy(false); if (s.anchor.isConnected) s.anchor.focus({preventScroll: true});
     }
   };

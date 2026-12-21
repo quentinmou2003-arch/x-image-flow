@@ -186,6 +186,41 @@ async function requireText(locator, pattern) {
     await card.locator('button[title^="添加 X 喜欢"]').click();
     await page.locator('.apihelp').waitFor({timeout:5000});
     assert.equal(writes, 0);
+    // A detached post returns with an accessible More button and a nested decoy.
+    await page.evaluate(() => {
+      document.body.style.height = '8000px';
+      window.scrollTo(0,3200);
+      const post = window.stalePost;
+      const quote = document.createElement('div');
+      quote.setAttribute('role','article');
+      quote.innerHTML = '<button data-testid="caret">wrong</button>';
+      quote.onclick = () => window.wrongMenu = true;
+      const more = document.createElement('button');
+      more.setAttribute('aria-label','更多');
+      more.onclick = () => {
+        const old = document.getElementById('test-menu');
+        if (old) return old.remove();
+        const menu = document.createElement('div');
+        menu.id = 'test-menu';
+        menu.setAttribute('role','menu');
+        menu.innerHTML = '<button role="menuitem">Original</button>';
+        document.body.append(menu);
+      };
+      post.prepend(quote,more);
+      window.addEventListener('scroll', function mountMenu() {
+        if (scrollY > 500) return;
+        window.removeEventListener('scroll',mountMenu);
+        document.querySelector('main').prepend(post);
+      });
+    });
+    const originalURL = page.url();
+    await card.locator('.card-more').click();
+    await page.locator('#test-menu:popover-open [data-xif-local="footer"]').waitFor({timeout:5000});
+    assert.equal(await page.evaluate(() => !!window.wrongMenu),false);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => scrollY === 3200 && !document.getElementById('test-menu'),null,{timeout:3000});
+    assert.equal(page.url(),originalURL);
+    await page.evaluate(() => window.stalePost.remove());
     // The timeline remounts the post only when the gallery seeks back.
     await page.evaluate(() => {
       document.body.style.height = '8000px';

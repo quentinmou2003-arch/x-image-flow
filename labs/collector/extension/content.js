@@ -19,7 +19,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.29</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.30</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -44,7 +44,7 @@
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const HIDDEN_KEY = 'xif-hidden-posts-v1';
   let hiddenPosts = new Map(), hiddenReady = false, hideWrites = Promise.resolve();
-  const nativeMenu = new XIFNativeMenu({article: findArticle, postSelector, busy: busy => { nativeBusy += busy ? 1 : -1; $('.native-shield').classList.toggle('hidden', !busy); if (!busy) { scheduleScan(); setTimeout(maybeMore, 250); } }, loading: () => toast('正在读取原帖的 X 菜单…'), hide: hidePost, manage: manageHidden, navigate: () => { if (open) toggle(); }});
+  const nativeMenu = new XIFNativeMenu({article: findArticle, locate: locatePost, postSelector, busy: busy => { nativeBusy += busy ? 1 : -1; $('.native-shield').classList.toggle('hidden', !busy); if (!busy) { scheduleScan(); setTimeout(maybeMore, 250); } }, loading: () => toast('正在读取原帖的 X 菜单…'), hide: hidePost, manage: manageHidden, navigate: () => { if (open) toggle(); }});
   $('.native-shield').onpointerdown = event => { event.preventDefault(); event.stopPropagation(); };
   $('.native-shield').onclick = event => { event.stopPropagation(); if (!nativeMenu.hasDialog) nativeMenu.close(); };
   let fallbackAnchor = null;
@@ -676,11 +676,11 @@
   // X recycles offscreen posts. Seek only in the original feed behind the
   // fixed gallery, and re-check the numeric post ID before touching a control.
   let seeking = false;
-  async function locatePost(g, read, active) {
+  async function locatePost(g, read, active, ownBusy = 0) {
     const a = g.anchor;
     const sameFeed = () => open && a && location.href === a.route && !feedSwitching &&
       a.feed === feedSelected(nativeFeedTab('following'));
-    if (!sameFeed() || seeking || nativeBusy || !active()) return null;
+    if (!sameFeed() || seeking || nativeBusy > ownBusy || !active()) return null;
     const scroller = timelineScroller(), before = scroller.scrollTop;
     const target = Math.max(0, a.y - scroller.clientHeight * .12);
     let released = false;
