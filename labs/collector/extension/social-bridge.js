@@ -6,8 +6,19 @@
   const originalFetch = window.fetch, originalOpen = XMLHttpRequest.prototype.open,
     originalHeader = XMLHttpRequest.prototype.setRequestHeader, originalSend = XMLHttpRequest.prototype.send;
   const templates = new Map(), tracked = new WeakMap(), busy = new Set();
-  // Keep the two X transports separate. Only reuse the API host after X
-  // itself has successfully used that exact operation in this page.
+  // Public operation IDs from fa0311/twitter-openapi src/config/placeholder.json.
+  // No remote config, account information or executable code.
+  const defaults = new Map([
+    ['FavoriteTweet', 'lI07N6Otwv1PhnEgXILM7A'],
+    ['UnfavoriteTweet', 'ZYKSe-w7KEslx3JhSIk5LA']
+  ]);
+  const rejected = new Set();
+  function initialLike(op, host) {
+    if (location.origin !== 'https://x.com' || !defaults.has(op) || rejected.has(op)) return null;
+    if (!sessions.has(host)) return null;
+    return api.template({path:'/i/api/graphql/' + defaults.get(op) + '/' + op,
+      extraVariables: op === 'UnfavoriteTweet' ? {dark_request:false} : {}});
+  }
   const apiHost = 'https://api.x.com';
   const remoteTemplates = new Map(), sessions = new Map();
   const allowedHeaders = ['authorization', 'x-csrf-token', 'x-twitter-auth-type', 'x-twitter-active-user', 'x-twitter-client-language'];
@@ -102,8 +113,10 @@
   };
   async function write(msg) {
     const op = api.operation(msg.kind, msg.desired);
-    const remote = remoteTemplates.has(op) && sessions.has(apiHost);
-    const t = (remote ? remoteTemplates : templates).get(op);
+    // Prefer learned operations. Never move credentials between hosts.
+    const remote = sessions.has(apiHost) && (remoteTemplates.has(op) || !sessions.has(location.origin));
+    const t = (remote ? remoteTemplates : templates).get(op) ||
+      initialLike(op, remote ? apiHost : location.origin);
     const auth = sessions.get(remote ? apiHost : location.origin) || {};
     if (!op || !/^\d{1,30}$/.test(msg.id)) return {ok: false, error: '无效的 X 操作参数'};
     if (!t) { const label = msg.kind === 'like' ? (msg.desired ? '点赞' : '取消点赞') : (msg.desired ? '添加书签' : '取消书签'); return {ok: false, unavailable: true, error: `请返回 X 正常${label}一次，插件会自动学习此接口`}; }
@@ -118,6 +131,7 @@
       const response = await Reflect.apply(originalFetch, window, [endpoint, {method: 'POST', redirect:'error', credentials: remote ? 'include' : 'same-origin', headers, body: JSON.stringify(api.body(t, msg.id)), signal: AbortSignal.timeout(12000)}]);
       if (!response.ok) {
         if ([400, 404].includes(response.status)) {
+          rejected.add(op);
           if (remote) remoteTemplates.delete(op);
           else { templates.delete(op); emit({channel: 'xif-social-forget', operation: op}); }
         }

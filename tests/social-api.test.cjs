@@ -60,7 +60,24 @@ test(edition+' web social API learns requests without exporting credentials and 
    assert.equal(JSON.parse(x.calls.at(-1).init.body).variables.tweet_id,'456');
    assert.equal(x.calls.at(-1).init.redirect,'error');
    assert(!JSON.stringify(x.messages).includes('PRIVATE_'));
-   assert((await x.write('456','like',false)).unavailable);
+   assert((await x.write('456','like',false)).ok);
+   assert(x.calls.at(-1).url.endsWith('/UnfavoriteTweet'));
+   assert.equal(JSON.parse(x.calls.at(-1).init.body).variables.dark_request,false);
+   for (const base of ['/i/api','https://api.x.com']) {
+     const fresh=fixture();
+     await fresh.window.fetch(base+'/graphql/fixture_id/HomeTimeline',{headers:auth});
+     assert.equal(fresh.calls.length,1);
+     assert((await fresh.write('2137797637365755999','like',true)).ok);
+     const call=fresh.calls.at(-1);
+     assert.equal(call.url,base+'/graphql/lI07N6Otwv1PhnEgXILM7A/FavoriteTweet');
+     assert.equal(JSON.parse(call.init.body).variables.tweet_id,'2137797637365755999');
+     assert((await fresh.write('123','bookmark',true)).unavailable);
+     fresh.setResponse(404,{});
+     assert(!(await fresh.write('123','like',true)).ok);
+     assert((await fresh.write('123','like',true)).unavailable);
+     assert.equal(fresh.calls.length,3);
+     assert(!JSON.stringify(fresh.messages).includes('PRIVATE_'));
+   }
    const ledger = new api.Reactions(), record = ledger.bind('123');
    for (const kind of ['like','bookmark']) {
      ledger.observe(record,kind,false,7);

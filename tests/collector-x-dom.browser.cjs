@@ -74,7 +74,7 @@ async function requireText(locator, pattern) {
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     await worker.evaluate(() => chrome.storage.local.set({
       fast:false, autoCopy:false, autoArchive:false,
-      'xif-social-templates-v1': {FavoriteTweet: {path:'/i/api/graphql/fixture_id/FavoriteTweet'}},
+      // Cold start without saved operations.
     }));
     // Keep synthetic photos inside the test worker. Exercise the real queue,
     // IndexedDB, offscreen PNG conversion and metadata without a Drive account.
@@ -91,7 +91,7 @@ async function requireText(locator, pattern) {
       };
     });
     const recoveredVideo = 'https://video.twimg.com/ext_tw_video/104/pu/vid/320x180/fixture.mp4';
-    let writes = 0;
+    let writes = 0; const quoteWrites = [];
     await context.route('https://api.x.com/graphql/**', route => route.fulfill({
       headers:{'access-control-allow-origin':'https://x.com'},
       json:{data:{tweet:{rest_id:'104',legacy:{entities:{media:[{
@@ -100,6 +100,11 @@ async function requireText(locator, pattern) {
     }));
     await context.route('https://x.com/**', async route => {
       const url = new URL(route.request().url());
+      if (/\/(UnfavoriteTweet|FavoriteTweet)$/.test(url.pathname) && route.request().postDataJSON().variables.tweet_id === '102') {
+        const undo = url.pathname.endsWith('/UnfavoriteTweet');
+        quoteWrites.push(undo ? 'undo' : 'like');
+        return route.fulfill({json:{data:{[undo?'unfavorite_tweet':'favorite_tweet']:'Done'}}});
+      }
       if (url.pathname.endsWith('/FavoriteTweet')) {
         assert.equal(route.request().postDataJSON().variables.tweet_id, '101');
         if (url.pathname.includes('reject_id')) {
@@ -287,6 +292,14 @@ async function requireText(locator, pattern) {
     });
     await requireText(card.locator('.author'), /重新出现的原帖/);
     assert.equal(await card.locator('button[title^="取消 X 喜欢"]').getAttribute('aria-pressed'), 'true');
+    await page.evaluate(() => document.querySelector('#quote-like').remove());
+    for (const state of ['false','true']) {
+      await quoteCard.locator('.like').click();
+      await quoteCard.locator('.like[aria-pressed="'+state+'"]:not([aria-busy])').waitFor({timeout:5000});
+    }
+    assert.deepEqual(quoteWrites,['undo','like']);
+    assert.equal(writes,1);
+    assert.deepEqual(await page.evaluate(() => window.actionCounts), {like:2, save:1, quote:0});
     await page.locator('.card[data-key="104"] .video-play').click({timeout:6000});
     await page.locator('.videostatus').filter({hasText:'没有可用'}).waitFor({timeout:6500});
     await page.locator('.videoviewer .dismiss').click();
@@ -375,7 +388,10 @@ async function requireText(locator, pattern) {
     assert.equal(opened, 0);
     assert.deepEqual(observedRequests, []);
     assert.deepEqual(pageErrors, []);
-    assert.equal(await worker.evaluate(async () => (await XIFLibrary.all('entries')).length), 1);
+    assert.deepEqual(await worker.evaluate(async () => [
+      (await XIFLibrary.all('entries')).length,
+      !!await XIFLibrary.read('entries','101'), !!await XIFLibrary.read('entries','102')
+    ]), [2,true,true]);
     console.log('PASS: nested article, dual play controls, native video playback, delayed rejection, archive, detached like, stale replay, video failover, timeline MP4, zero tabs/navigation');
   } finally {
     await context?.close();
