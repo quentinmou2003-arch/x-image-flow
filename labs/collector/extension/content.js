@@ -19,7 +19,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.31</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.32</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -318,10 +318,10 @@
     const action = kind === 'like'
       ? /(?:^|[.。]\s*)(?:like|liked|unlike|点赞|已点赞|取消点赞|喜歡|已喜歡|取消喜歡|喜欢|已喜欢|取消喜欢|いいね|いいねを取り消す)$/i
       : /(?:^|[.。]\s*)(?:bookmark|add bookmark|remove bookmark|书签|已添加书签|已加入书签|添加书签|移除书签|删除书签|ブックマーク|ブックマークに追加|ブックマークから削除)$/i;
-    const candidates = [...article.querySelectorAll('button[aria-label], [role="button"][aria-label]')]
+    const candidates = [...article.querySelectorAll('button[aria-label], [role="button"][aria-label], [role="checkbox"][aria-label]')]
       .filter(node => owned(node) && action.test(node.getAttribute('aria-label').trim()));
     if (candidates.length !== 1) return null;
-    const el = candidates[0], pressed = el.getAttribute('aria-pressed');
+    const el = candidates[0], pressed = el.getAttribute('aria-pressed') ?? el.getAttribute('aria-checked');
     if (pressed === 'true' || pressed === 'false') return {el, on: pressed === 'true'};
     if (kind !== 'like' || pressed !== null) return null;
     return {el, on: /(?:unlike|liked|已点赞|取消点赞|已喜歡|取消喜歡|已喜欢|取消喜欢|いいねを取り消す)$/i.test(el.getAttribute('aria-label').trim())};
@@ -343,6 +343,8 @@
       const match = label?.match(countPattern);
       if (match) return Number(match[1].replace(/,/g, ''));
     }
+    const text = control?.el.textContent.trim();
+    if (/^(?:\d{1,3}(?:,\d{3})+|\d{1,15})$/.test(text)) return Number(text.replace(/,/g, ''));
     return undefined;
   }
   function confirmReaction(id, kind, state) {
@@ -618,8 +620,13 @@
       const b = g[kind + 'Button']; b.classList.toggle('on', g[kind] === true); b.setAttribute('aria-pressed', String(g[kind] === true));
       b.title = `${g[kind] ? '取消' : '添加'} X ${kind === 'like' ? '喜欢' : '书签'}（整条推文）`;
       const count = g.reactions.counts[kind], label = kind === 'like' ? '喜欢' : '书签';
+      const pending = b.hasAttribute('aria-busy'), failed = b.classList.contains('reaction-error');
+      const caption = b.querySelector('span:not(.tweet-count)');
+      caption.textContent = pending ? '处理中' : failed ? (b.dataset.failure || '未确认') :
+        g[kind] ? (kind === 'like' ? '已喜欢' : '已收藏') : label;
+      if (failed) b.title += ' · ' + b.dataset.reason;
       let badge = b.querySelector('.tweet-count'); if (!badge) { badge = document.createElement('span'); badge.className = 'tweet-count'; b.append(badge); }
-      badge.textContent = Number.isSafeInteger(count) ? (count >= 10000 ? `${Number((count / 10000).toFixed(1))}万` : count.toLocaleString('zh-CN')) : '—';
+      badge.textContent = Number.isSafeInteger(count) ? (count >= 10000 ? `${Number((count / 10000).toFixed(1))}万` : count.toLocaleString('zh-CN')) : '';
       badge.title = Number.isSafeInteger(count) ? `${label} ${count.toLocaleString('zh-CN')}` : 'X 暂未返回此推文的数量';
     }
   }
@@ -711,12 +718,20 @@
       while (active() && (nativeBusy || seeking || feedSwitching) && Date.now() < deadline) await wait(90);
       if (!active() || nativeBusy || seeking || feedSwitching) return unavailable;
       const here = nativeControl(findArticle(g.id), kind);
-      if (here && here.on !== desired) return nativeAction(g.id, kind, desired);
+      if (here && here.on !== desired) {
+        hydrateControl(g, kind, here);
+        return nativeAction(g.id, kind, desired);
+      }
       if (here) return g.reactions.confirmed[kind] === !desired ? unavailable : {ok:true,state:desired,unchanged:true};
       return seekControl(g, kind, desired, unavailable, active);
     });
     recoveryTail = task.catch(() => {});
     return task;
+  }
+  function hydrateControl(g, kind, control) {
+    const article = control.el.closest(postSelector);
+    reactions.observe(g.reactions, kind, control.on, nativeCount(article, kind, control));
+    updateSocial(g);
   }
   async function seekControl(g, kind, desired, unavailable, active) {
     const located = await locatePost(g, article => nativeControl(article,kind), active);
@@ -724,6 +739,7 @@
     try {
       const control = nativeControl(findArticle(g.id), kind);
       if (!control) return unavailable;
+      hydrateControl(g, kind, control);
       if (control.on === desired) {
         if (g.reactions.confirmed[kind] === !desired) return unavailable;
         return {ok:true, state:desired, unchanged:true};
@@ -736,7 +752,10 @@
     const local = nativeControl(findArticle(g.id), kind);
     const confirmed = g.reactions.confirmed[kind];
     const localIsCurrent = local && (confirmed === undefined || local.on === confirmed);
-    if (localIsCurrent) g.reactions.state[kind] = g[kind] = local.on;
+    if (localIsCurrent) {
+      hydrateControl(g, kind, local);
+      g[kind] = local.on;
+    }
     const desired = g[kind] !== true;
     const skipCopy = kind === 'like' && desired && autoCopy && collecting && photosOf(g).length > 0;
     let confirmCopy, failCopy, copyTask;
@@ -747,6 +766,7 @@
     const target = g[kind + 'Button'];
     target.setAttribute('aria-busy', 'true');
     target.classList.remove('reaction-error');
+    updateSocial(g);
     g.busy = true; g.likeButton.disabled = g.bookmarkButton.disabled = true;
     try {
 
@@ -758,6 +778,7 @@
       if (result.unavailable) throw Error('未找到可用的原帖按钮，未发送操作。可稍后再点');
       if (!result.ok) throw Error(result.error);
       if (result.state !== desired) throw Error('X 未确认本次操作');
+      target.removeAttribute('aria-busy');
       confirmReaction(g.id, kind, result.state);
       if (!['all', 'image', 'video'].includes(filter)) layout(true);
 
@@ -778,11 +799,19 @@
       else if (!copyTask) toast(`${kind === 'like' ? (desired ? '已喜欢' : '已取消喜欢') : (desired ? '已添加书签' : '已取消书签')} · X 推文状态已更新`);
     } catch (e) {
       failCopy?.(e);
+      target.dataset.failure = /未发送操作/.test(e.message) ? '未发送' : '未确认';
+      target.dataset.reason = e.message;
       target.classList.add('reaction-error');
       updateSocial(g);
       toast(e.message);
     }
-    finally { target.removeAttribute('aria-busy'); g.busy = false; g.likeButton.disabled = g.bookmarkButton.disabled = false; scheduleScan(); }
+    finally {
+      target.removeAttribute('aria-busy');
+      g.busy = false;
+      g.likeButton.disabled = g.bookmarkButton.disabled = false;
+      updateSocial(g);
+      scheduleScan();
+    }
   }
   function imageCopied(g,im){return copied.has(im.url)||!!libraryEntries.get(g.id)?.photos.find(p=>p.url===im.url)?.copiedAt;}
   function libraryVisible(g){const photos=photosOf(g);if(libraryFilter==='all')return true;if(!photos.length)return false;const saved=photos.every(im=>libraryUrls.has(im.url)),done=photos.every(im=>copied.has(im.url)||libraryEntries.get(g.id)?.photos.some(p=>p.url===im.url&&p.copiedAt));return libraryFilter==='unsaved'?!saved:libraryFilter==='saved'?saved:libraryFilter==='uncopied'?!done:done;}
@@ -959,6 +988,13 @@
     let changed = false, adsChanged = false;const skippedBefore=seenSkipped.size;
     for (const article of document.querySelectorAll(postSelector)) {
       const mainPost = postOf(article); if (!mainPost) continue;
+      // A remounted post may expose its controls before media, or lose all
+      // thumbnails to seen filtering. Hydrate the existing card independently.
+      const existingCard = groups.get(mainPost.id);
+      if (existingCard) {
+        if (applyNativeSocial(existingCard, article) && filter !== 'all') changed = true;
+        existingCard.anchor = {feed, route, y: article.getBoundingClientRect().top - top + scroller.scrollTop};
+      }
       if (!encounteredPosts.has(mainPost.id)) {
         encounteredPosts.add(mainPost.id);
         sourceRevision++;
@@ -1017,10 +1053,10 @@
             else if (old && im.type === 'video') { old.variants = im.variants.length ? im.variants : old.variants; old.url = old.variants[0]?.url || ''; old.preview = im.preview || old.preview; old.gif = im.gif; }
           }
           g.images.sort((a, b) => a.order - b.order);
-          if (post.id === mainPost.id && applyNativeSocial(g, article) && filter !== 'all') changed = true;
+
           updateCard(g);
         }
-        if (post.id === mainPost.id) {
+        if (post.id === mainPost.id && !existingCard) {
           g.anchor = {feed, route, y: article.getBoundingClientRect().top - top + scroller.scrollTop};
         }
       }
@@ -1031,7 +1067,7 @@
     if (changed) { revision++; autoLoader.progress(); updateCount(); if (filter !== 'all') layout(true); else scheduleRebalance(); requestAnimationFrame(loadViewportCovers); }
   }
   function scheduleScan() { if (!open || scanTimer) return; scanTimer = setTimeout(() => { scanTimer = 0; scan(); }, 80); }
-  new MutationObserver(scheduleScan).observe(document.body, {childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['src', 'poster', 'href', 'data-testid', 'data-promoted', 'aria-label', 'aria-pressed', 'aria-selected']});
+  new MutationObserver(scheduleScan).observe(document.body, {childList: true, subtree: true, attributes: true, characterData: true, attributeFilter: ['src', 'poster', 'href', 'data-testid', 'data-promoted', 'aria-label', 'aria-pressed', 'aria-checked', 'aria-selected']});
   function loadAllowed() {
     return open && !document.hidden && navigator.onLine !== false && !feedSwitching && !nativeBusy && !nativeMenu.active && !videoSession && !collecting && !$('.panel').inert && ['all', 'image', 'video'].includes(filter);
   }

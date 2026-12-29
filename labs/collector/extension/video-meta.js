@@ -19,10 +19,10 @@
     const records = new Map(), stack = [{value: json, depth: 0}]; let steps = 0;
     while (stack.length && steps++ < 40000) {
       const {value, depth} = stack.pop(); if (!value || typeof value !== 'object' || depth > 35) continue;
-      const legacy = value.legacy || value, id = String(legacy.id_str || value.rest_id || '');
+      const legacy = value.legacy || value, id = String(legacy.id_str || value.rest_id || value.id_str || '');
       const mediaList = [legacy.extended_entities?.media, value.extended_entities?.media, legacy.entities?.media]
         .find(items => Array.isArray(items) && items.length);
-      if (/^\d+$/.test(id) && (Array.isArray(mediaList) || Number.isSafeInteger(legacy.favorite_count) || Number.isSafeInteger(legacy.bookmark_count) || typeof legacy.favorited === 'boolean' || typeof legacy.bookmarked === 'boolean' || typeof value.bookmarked === 'boolean')) {
+      if (/^\d+$/.test(id)) {
         const media = (Array.isArray(mediaList) ? mediaList : []).slice(0, 8).flatMap((m, index) => {
           if (!m) return [];
           if(m.type==='photo'){const url=posterURL(m.media_url_https);return /^https:\/\/pbs\.twimg\.com\/media\/[\w.-]+(?:\?[^#]*)?$/.test(url)?[{type:'photo',url,alt:String(m.ext_alt_text||'推文图片').slice(0,160),width:Math.max(1,Number(m.original_info?.width)||600),height:Math.max(1,Number(m.original_info?.height)||800),order:index+1}]:[];}
@@ -31,9 +31,14 @@
           return [{key: String(m.media_key || m.id_str || index), type: 'video', gif: m.type === 'animated_gif', poster: posterURL(m.media_url_https), variants: sources, width: Math.max(1, Number(m.original_info?.width || ratio?.[0] || 16)), height: Math.max(1, Number(m.original_info?.height || ratio?.[1] || 9)), order: index + 1}];
         });
         const counts = {};
-        for (const [key, field] of [['like', 'favorite_count'], ['bookmark', 'bookmark_count']]) if (Number.isSafeInteger(legacy[field]) && legacy[field] >= 0) counts[key] = legacy[field];
+        for (const [key, field] of [['like', 'favorite_count'], ['bookmark', 'bookmark_count']]) {
+          const raw = legacy[field] ?? value[field] ?? value.public_metrics?.[key + '_count'];
+          const count = typeof raw === 'string' && /^\d{1,15}$/.test(raw) ? Number(raw) : raw;
+          if (Number.isSafeInteger(count) && count >= 0) counts[key] = count;
+        }
         const state = {};
-        if (typeof legacy.favorited === 'boolean') state.like = legacy.favorited;
+        const liked = legacy.favorited ?? value.favorited;
+        if (typeof liked === 'boolean') state.like = liked;
         const bookmarked = legacy.bookmarked ?? value.bookmarked; if (typeof bookmarked === 'boolean') state.bookmark = bookmarked;
         if (media.length || Object.keys(counts).length || Object.keys(state).length) {
           const old = records.get(id);

@@ -127,6 +127,13 @@ async function requireText(locator, pattern) {
     await requireText(page.locator('.card[data-key="103"] .author'), /Classic.*@classic/);
     assert.equal(await page.locator('.card').count(), 4);
     await requireText(card.getByRole('button', {name:/^喜欢/}), /42/);
+    await page.evaluate(() => {
+      const post = document.querySelector('a[href="/videos/status/104"]').closest('[role="article"]');
+      post.querySelector('[data-testid="videoPlayer"]').remove();
+      post.insertAdjacentHTML('beforeend','<div role="checkbox" aria-checked="true" aria-label="点赞">2,776</div>');
+    });
+    await requireText(page.locator('.card[data-key="104"] .like'), /已喜欢.*2,776/);
+    await page.evaluate(() => document.querySelector('a[href="/videos/status/104"]').closest('[role="article"]').insertAdjacentHTML('beforeend','<div data-testid="videoPlayer"><video></video></div>'));
     const like = card.locator('button[title^="添加 X 喜欢"]');
     await worker.evaluate(() => chrome.storage.local.set({autoArchive:true}));
     await page.evaluate(() => {
@@ -141,6 +148,7 @@ async function requireText(locator, pattern) {
       }, {once:true});
     });
     await like.click();
+    await requireText(card.locator('.like'), /处理中/);
     await page.waitForFunction(() => window.rejected);
     await page.locator('.toast').filter({hasText:'X 未确认'}).waitFor({timeout:3000});
     assert.equal(await worker.evaluate(async () => (await XIFLibrary.all('jobs')).length), 0);
@@ -185,6 +193,7 @@ async function requireText(locator, pattern) {
     const pagesBefore = context.pages().length;
     await card.locator('button[title^="添加 X 喜欢"]').click();
     await card.locator('.like.reaction-error').waitFor({timeout:5000});
+    await requireText(card.locator('.like'), /未发送/);
     assert.equal(await page.locator('.apihelp').count(),0);
     assert.equal(await page.locator('.settings').isVisible(),false);
     assert.equal(writes, 0);
@@ -353,7 +362,7 @@ async function requireText(locator, pattern) {
     ]}, location.origin));
     await page.waitForTimeout(200);
     for (const [label, count] of [['喜欢','43'], ['书签','8']]) {
-      const control = card.getByRole('button',{name:new RegExp('^'+label)});
+      const control = card.getByRole('button',{name:new RegExp(label==='喜欢'?'^已喜欢':'^已收藏')});
       assert.equal(await control.getAttribute('aria-pressed'), 'true', label+' reverted after replay');
       assert.match(await control.textContent(),new RegExp(count));
     }
