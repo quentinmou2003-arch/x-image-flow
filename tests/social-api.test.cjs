@@ -48,6 +48,19 @@ test(edition+' web social API learns requests without exporting credentials and 
  assert.equal(api.template({path:path('FavoriteTweet'),authorization:'secret'}).authorization,undefined);
  assert(!(await h.write('not-an-id','like',true)).ok);
  if (api.Reactions) {
+   const x = fixture(), target = 'https://api.x.com/graphql/abcdefgh1234/FavoriteTweet';
+   const init = {method:'POST',headers:auth,body:JSON.stringify({variables:{tweet_id:'123'}})};
+   await x.window.fetch(target.replace('api.x.com','api.x.com.invalid'),init);
+   await delay();
+   assert((await x.write('456','like',true)).unavailable);
+   await x.window.fetch(target,init);
+   await delay();
+   assert((await x.write('456','like',true)).ok);
+   assert.equal(x.calls.at(-1).url,target);
+   assert.equal(JSON.parse(x.calls.at(-1).init.body).variables.tweet_id,'456');
+   assert.equal(x.calls.at(-1).init.redirect,'error');
+   assert(!JSON.stringify(x.messages).includes('PRIVATE_'));
+   assert((await x.write('456','like',false)).unavailable);
    const ledger = new api.Reactions(), record = ledger.bind('123');
    for (const kind of ['like','bookmark']) {
      ledger.observe(record,kind,false,7);

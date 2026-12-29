@@ -27,3 +27,7 @@
 .auto-archive{font-size:12px}.auto-archive[aria-pressed="true"]{color:#1d9bf0;border-color:#1d9bf066;background:#1d9bf012}
 
 .intro{flex-wrap:wrap}.gallery-navigation{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.gallery-navigation button{white-space:nowrap;font-size:12px;padding:8px 12px}.profile-home{color:#1d9bf0;border-color:#1d9bf066;background:#1d9bf012}
+
+.social button[aria-busy="true"] .tweet-count {font-size:0}
+.social button[aria-busy="true"] .tweet-count::after {content:"处理中";font-size:11px}
+.social button.reaction-error .tweet-count::after {content:" · 未确认";color:#ffb76e}

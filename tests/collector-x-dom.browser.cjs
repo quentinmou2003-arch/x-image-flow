@@ -184,7 +184,9 @@ async function requireText(locator, pattern) {
     observedRequests.length = 0;
     const pagesBefore = context.pages().length;
     await card.locator('button[title^="添加 X 喜欢"]').click();
-    await page.locator('.apihelp').waitFor({timeout:5000});
+    await card.locator('.like.reaction-error').waitFor({timeout:5000});
+    assert.equal(await page.locator('.apihelp').count(),0);
+    assert.equal(await page.locator('.settings').isVisible(),false);
     assert.equal(writes, 0);
     // A detached post returns with an accessible More button and a nested decoy.
     await page.evaluate(() => {
@@ -221,18 +223,40 @@ async function requireText(locator, pattern) {
     await page.waitForFunction(() => scrollY === 3200 && !document.getElementById('test-menu'),null,{timeout:3000});
     assert.equal(page.url(),originalURL);
     await page.evaluate(() => window.stalePost.remove());
-    // The timeline remounts the post only when the gallery seeks back.
+    // Both posts are gone. The first seek remounts the quoted post too.
+    await worker.evaluate(() => chrome.storage.local.set({autoArchive:false}));
     await page.evaluate(() => {
-      document.body.style.height = '8000px';
-      window.scrollTo(0,3200);
+      const quote = window.stalePost.querySelector('#quote-like');
+      quote.removeAttribute('aria-pressed');
+      quote.onclick = () => {
+        window.actionCounts.quote++;
+        quote.setAttribute('aria-label','4 次点赞。已点赞');
+      };
       window.addEventListener('scroll', function mount() {
         if (scrollY > 500) return;
         window.removeEventListener('scroll',mount);
         document.querySelector('main').prepend(window.stalePost);
       });
     });
-    await card.locator('button[title^="添加 X 喜欢"]').click();
-    await card.locator('button[title^="取消 X 喜欢"]').waitFor({timeout:5000});
+    await worker.evaluate(() => {
+      XIFNativeCopy.prepare = async () => {
+        self.helperAttempted = true;
+        throw Error('多图助手连接失败');
+      };
+    });
+    await page.locator('.auto-copy').evaluate(button => button.click());
+    const quoteCard = page.locator('.card[data-key="102"]');
+    await card.locator('.like').click();
+    await quoteCard.locator('.like').click();
+    await card.locator('.like[aria-pressed="true"]').waitFor({timeout:5000});
+    await quoteCard.locator('.like[aria-pressed="true"]').waitFor({timeout:5000});
+    assert.equal(await page.evaluate(() => window.actionCounts.quote),1);
+    await page.locator('.toast').filter({hasText:'多图助手连接失败'}).waitFor({timeout:5000});
+    assert.equal(await worker.evaluate(() => self.helperAttempted), true);
+    assert.equal(await page.locator('.settings').isVisible(),false);
+    await page.locator('.auto-copy').evaluate(button => button.click());
+    assert.equal(await page.evaluate(() => scrollY),3200);
+    await worker.evaluate(() => chrome.storage.local.set({autoArchive:true}));
     assert.equal(await page.evaluate(() => window.actionCounts.like), 3);
     assert.equal(writes,0);
     await card.locator('button[title^="取消 X 喜欢"]').click();
@@ -241,6 +265,7 @@ async function requireText(locator, pattern) {
       window.stalePost.remove();
       document.body.style.height = '';
       window.actionCounts.like = 2;
+      window.actionCounts.quote = 0;
     });
     await page.evaluate(() => fetch('/i/api/graphql/fixture_id/HomeTimeline', {headers:{authorization:'fixture','x-csrf-token':'fixture'}}).then(r=>r.json()));
     await card.locator('button[title^="添加 X 喜欢"]').click();

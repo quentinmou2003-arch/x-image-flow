@@ -19,7 +19,7 @@
   root.innerHTML = `<style>.hidden{display:none!important}</style><link rel="stylesheet" href="${chrome.runtime.getURL('ui.css')}">
     <button class="launch primary">▦ 拾图 · 图片与视频</button>
     <section class="panel hidden" aria-label="拾图图片与视频浏览器">
-      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.30</div></div>
+      <header><div><div class="brand"><span class="brand-mark">▦</span>拾图 · 收藏实验室</div><div class="sub">X IMAGE FLOW / LAB / 2.4.0.31</div></div>
         <div class="tools"><button class="selection" disabled>拼接选中图片</button><button class="speed" title="提前加载图片与原图；关闭后仍会自动续载" aria-pressed="true">ϟ 极速预取</button><select class="density" aria-label="图片密度"><option value="320">舒适</option><option value="230">紧凑</option><option value="440">大图</option></select><button class="helpbtn">发到 QQ</button><button class="close">返回 X ↗</button></div>
       </header><div class="feedbar hidden"><span class="feedlabel">主页来源</span><div class="feedgroup"><button data-feed="for-you">为你推荐</button><button data-feed="following">正在关注</button></div><span class="feedstatus">图库保持打开，已收集内容自动合并</span></div>
       <nav class="tabs" aria-label="内容筛选"><button class="tab active" data-filter="all">全部</button><button class="tab" data-filter="image">图片</button><button class="tab" data-filter="video">视频</button><button class="tab" data-filter="like">喜欢</button><button class="tab" data-filter="bookmark">书签</button><span class="tabnote">视频默认低清 · 喜欢 / 书签同步到 X</span></nav>
@@ -31,7 +31,7 @@
     <section class="videoviewer hidden" role="dialog" aria-modal="true" aria-label="视频播放器"><div class="modalhead"><b class="videotitle">视频预览</b><select class="videoquality" aria-label="视频清晰度"></select><button class="dismiss">关闭 ×</button></div><div class="videostage"><video class="player" controls playsinline preload="none"></video><p class="videostatus" role="status">准备播放…</p></div><div class="viewfoot"><span class="muted">默认最低码率，清晰度可切换</span><button class="videogifcopy primary hidden">复制 GIF</button><a class="videoorigin" target="_blank" rel="noopener noreferrer">打开原推文 ↗</a></div></section>
     <section class="hidemanager hidden" role="dialog" aria-modal="true" aria-label="管理拾图隐藏"><div class="modalhead"><b>已隐藏的推文</b><button class="dismiss">关闭 ×</button></div><p class="hide-note">这里管理拾图的本地隐藏。X 的屏蔽、隐藏账号与推荐偏好请在 X 管理。</p><div class="hidden-list"></div></section>
     <div class="native-shield hidden"></div><div class="menu-fallback hidden" role="menu" aria-label="推文更多选项"></div><div class="toast hidden" role="status" aria-live="polite"></div>`;
-  let ordered = true, layoutColumns = 0, autoCopy = true, collecting = false, collectingGroup = null;
+  let ordered = true, layoutColumns = 0, autoCopy = false, collecting = false, collectingGroup = null;
   let libraryFilter = "all", libraryUrls = new Set(), libraryEntries = new Map(), archiveJobs = new Map(), autoArchive = true;
   const copied = new Set();
   try { for (const url of JSON.parse(sessionStorage.getItem("xif-copied-v1") || "[]").slice(-2000)) if (typeof url === "string") copied.add(url); } catch {}
@@ -115,16 +115,6 @@
       socialPending.set(requestId, result => { clearTimeout(timer); socialPending.delete(requestId); resolve(result); });
       window.postMessage({channel: 'xif-social-write', requestId, id, kind, desired}, location.origin);
     });
-  }
-  function socialHelp(text) {
-    let bar = $('.apihelp');
-    if (!bar) {
-      bar = document.createElement('div'); bar.className = 'apihelp';
-      bar.style.cssText = 'padding:10px 24px;background:#071a28;display:flex;align-items:center;gap:14px;font-size:12px';
-      const label = document.createElement('span'), back = button('返回 X', 'primary'); back.onclick = () => { if (open) toggle(); };
-      bar.append(label, back); $('.tabs').after(bar);
-    }
-    bar.querySelector('span').textContent = text; bar.classList.remove('hidden');
   }
   function saveTemplate(operation, value) {
     templateWrites = templateWrites.then(async () => {
@@ -322,17 +312,19 @@
   function nativeControl(article, kind) {
     if (!article) return null;
     const off = kind === 'like' ? 'like' : 'bookmark', on = kind === 'like' ? 'unlike' : 'removeBookmark';
-    const owned = el => el.closest(postSelector) === article;
+    const owned = el => el.closest(postSelector) === article && !el.matches(':disabled,[aria-disabled="true"]') && !el.closest('a[href]');
     const tagged = [...article.querySelectorAll(`[data-testid="${on}"], [data-testid="${off}"]`)].find(owned);
     if (tagged) return {el: tagged, on: tagged.dataset.testid === on};
     const action = kind === 'like'
-      ? /(?:^|[.。]\s*)(?:like|liked|unlike|点赞|已点赞|取消点赞|いいね|いいねを取り消す)$/i
+      ? /(?:^|[.。]\s*)(?:like|liked|unlike|点赞|已点赞|取消点赞|喜歡|已喜歡|取消喜歡|喜欢|已喜欢|取消喜欢|いいね|いいねを取り消す)$/i
       : /(?:^|[.。]\s*)(?:bookmark|add bookmark|remove bookmark|书签|已添加书签|已加入书签|添加书签|移除书签|删除书签|ブックマーク|ブックマークに追加|ブックマークから削除)$/i;
-    const candidates = [...article.querySelectorAll('button[aria-pressed][aria-label], [role="button"][aria-pressed][aria-label]')]
+    const candidates = [...article.querySelectorAll('button[aria-label], [role="button"][aria-label]')]
       .filter(node => owned(node) && action.test(node.getAttribute('aria-label').trim()));
     if (candidates.length !== 1) return null;
     const el = candidates[0], pressed = el.getAttribute('aria-pressed');
-    return pressed === 'true' || pressed === 'false' ? {el, on: pressed === 'true'} : null;
+    if (pressed === 'true' || pressed === 'false') return {el, on: pressed === 'true'};
+    if (kind !== 'like' || pressed !== null) return null;
+    return {el, on: /(?:unlike|liked|已点赞|取消点赞|已喜歡|取消喜歡|已喜欢|取消喜欢|いいねを取り消す)$/i.test(el.getAttribute('aria-label').trim())};
   }
   function nativeCount(article, kind, control) {
     const action = kind === 'like' ? '(?:likes?\\b|(?:次|个|個)?\\s*(?:点赞|點讚|いいね))'
@@ -359,6 +351,7 @@
     reactions.confirm(record, kind, state);
     if (!g) return;
     g[kind] = state;
+    g[kind + 'Button']?.classList.remove('reaction-error');
     updateSocial(g);
     if (filter === kind && !g.busy) layout(true);
   }
@@ -471,6 +464,7 @@
     $('.empty span').textContent = ['all', 'image', 'video'].includes(filter) ? '正在自动读取 X 推文，接近底部时会继续加载。敏感内容需返回 X 手动展开。' : '当前已收集内容中暂无此项。这里筛选本次信息流，不会导入整个 X 收藏库。';
   }
   function toggle() {
+    galleryEpoch++;
     nativeMenu.close(); closeFallback();
     if (!open) returnTarget ||= {href: location.href, x: scrollX, y: scrollY};
     else returnTarget = null;
@@ -489,7 +483,7 @@
   for (const [value, label] of [['ordered', '顺序收图'], ['waterfall', '瀑布流']]) { const option = document.createElement('option'); option.value = value; option.textContent = label; orderSelect.append(option); }
   $('.density').before(orderSelect);
   orderSelect.onchange = () => { ordered = orderSelect.value === 'ordered'; chrome.storage.local.set({ordered}); layout(true); };
-  const autoToggle = button('点赞自动复制', 'auto-copy', '只在点赞成功后复制；取消点赞不复制'); autoToggle.setAttribute('aria-pressed', 'true'); $('.speed').before(autoToggle);
+  const autoToggle = button('点赞自动复制', 'auto-copy', '只在点赞成功后复制；取消点赞不复制'); updateAutoCopy(); $('.speed').before(autoToggle);
   function updateAutoCopy() { autoToggle.textContent = autoCopy ? '点赞自动复制' : '仅点赞'; autoToggle.setAttribute('aria-pressed', String(autoCopy)); }
   autoToggle.onclick = () => { autoCopy = !autoCopy; updateAutoCopy(); chrome.storage.local.set({autoCopy}); };
   const archiveToggle=button('点赞自动收下','auto-archive','点赞成功后后台保存整组原图与出处到本机；连接云盘后另行同步');archiveToggle.setAttribute('aria-pressed','true');autoToggle.after(archiveToggle);
@@ -506,7 +500,7 @@
   const copyID = button('复制插件 ID', ''); copyID.onclick = () => navigator.clipboard.writeText(chrome.runtime.id).then(() => toast('插件 ID 已复制'), e => toast(e.message));
   const helperCheck = button('检查连接', ''); helperCheck.onclick = async () => { helperCheck.disabled = true; try { await message({action: 'helper-check'}); toast('Windows 多图助手已连接'); } catch (e) { toast(e.message); } finally { helperCheck.disabled = false; } };
   helperGuide.append(helperText, helperID, copyID, helperCheck); $('.help').append(helperGuide);
-  chrome.storage.local.get({ordered: true, autoCopy: true}).then(p => { ordered = p.ordered !== false; autoCopy = p.autoCopy !== false; orderSelect.value = ordered ? 'ordered' : 'waterfall'; updateAutoCopy(); if (open) layout(true); }).catch(() => {});
+  chrome.storage.local.get({ordered: true, autoCopy: false}).then(p => { ordered = p.ordered !== false; autoCopy = p.autoCopy === true; orderSelect.value = ordered ? 'ordered' : 'waterfall'; updateAutoCopy(); if (open) layout(true); }).catch(() => {});
   $('.density').onchange = e => { density = Number(e.target.value); chrome.storage.local.set({density}); layout(true); };
   function updateSpeed() { $('.speed').textContent = fast ? 'ϟ 极速预取' : '按需加载'; $('.speed').setAttribute('aria-pressed', String(fast)); }
   $('.speed').onclick = () => { fast = !fast; updateSpeed(); chrome.storage.local.set({fast}); maybeMore(); };
@@ -707,15 +701,32 @@
     release();
     return null;
   }
-  async function recoverControl(g, kind, desired, unavailable) {
-    const located = await locatePost(g, article => nativeControl(article,kind), () => groups.get(g.id) === g);
+  // Only one operation may reposition X's virtual timeline. Never replay a sent write.
+  let recoveryTail = Promise.resolve(), galleryEpoch = 0;
+  function recoverControl(g, kind, desired, unavailable) {
+    const epoch = galleryEpoch;
+    const active = () => open && epoch === galleryEpoch && groups.get(g.id) === g;
+    const task = recoveryTail.then(async () => {
+      const deadline = Date.now() + 16000;
+      while (active() && (nativeBusy || seeking || feedSwitching) && Date.now() < deadline) await wait(90);
+      if (!active() || nativeBusy || seeking || feedSwitching) return unavailable;
+      const here = nativeControl(findArticle(g.id), kind);
+      if (here && here.on !== desired) return nativeAction(g.id, kind, desired);
+      if (here) return g.reactions.confirmed[kind] === !desired ? unavailable : {ok:true,state:desired,unchanged:true};
+      return seekControl(g, kind, desired, unavailable, active);
+    });
+    recoveryTail = task.catch(() => {});
+    return task;
+  }
+  async function seekControl(g, kind, desired, unavailable, active) {
+    const located = await locatePost(g, article => nativeControl(article,kind), active);
     if (!located) return unavailable;
     try {
       const control = nativeControl(findArticle(g.id), kind);
       if (!control) return unavailable;
       if (control.on === desired) {
         if (g.reactions.confirmed[kind] === !desired) return unavailable;
-        return {ok:true, state:desired};
+        return {ok:true, state:desired, unchanged:true};
       }
       return await nativeAction(g.id,kind,desired);
     } finally { located.release(); }
@@ -727,12 +738,15 @@
     const localIsCurrent = local && (confirmed === undefined || local.on === confirmed);
     if (localIsCurrent) g.reactions.state[kind] = g[kind] = local.on;
     const desired = g[kind] !== true;
-    if (kind === 'like' && desired && autoCopy && collecting) { toast('上一组还在复制，请稍候；当前推文尚未点赞'); return; }
+    const skipCopy = kind === 'like' && desired && autoCopy && collecting && photosOf(g).length > 0;
     let confirmCopy, failCopy, copyTask;
-    if (kind === 'like' && desired && autoCopy && photosOf(g).length) {
+    if (kind === 'like' && desired && autoCopy && !skipCopy && photosOf(g).length) {
       const confirmation = new Promise((resolve, reject) => { confirmCopy = resolve; failCopy = reject; }); confirmation.catch(() => {});
-      copyTask = collect(g, confirmation);
+      copyTask = collect(g, confirmation).catch(() => {});
     }
+    const target = g[kind + 'Button'];
+    target.setAttribute('aria-busy', 'true');
+    target.classList.remove('reaction-error');
     g.busy = true; g.likeButton.disabled = g.bookmarkButton.disabled = true;
     try {
 
@@ -741,12 +755,17 @@
         : await apiAction(g.id, kind, desired);
       // unavailable means the bridge did not send a write. Never retry an uncertain write.
       if (result.unavailable && !local) result = await recoverControl(g, kind, desired, result);
-      if (result.unavailable) socialHelp(result.error);
+      if (result.unavailable) throw Error('未找到可用的原帖按钮，未发送操作。可稍后再点');
       if (!result.ok) throw Error(result.error);
       if (result.state !== desired) throw Error('X 未确认本次操作');
       confirmReaction(g.id, kind, result.state);
       if (!['all', 'image', 'video'].includes(filter)) layout(true);
-      $('.apihelp')?.classList.add('hidden');
+
+      if (result.unchanged) {
+        failCopy?.(Error('原帖状态已同步'));
+        toast('X 已经是这个状态，已同步卡片');
+        return;
+      }
       if (confirmCopy && result.state !== true) failCopy(Error('点赞未确认成功，未自动复制')); else confirmCopy?.();
       if (kind === 'like' && desired && autoArchive && photosOf(g).length) {
         try { await enqueueArchive(g); }
@@ -755,9 +774,15 @@
           return;
         }
       }
-      if (!copyTask) toast(`${kind === 'like' ? (desired ? '已喜欢' : '已取消喜欢') : (desired ? '已添加书签' : '已取消书签')} · X 推文状态已更新`);
-    } catch (e) { failCopy?.(e); toast(e.message); }
-    finally { if (copyTask) await copyTask; g.busy = false; g.likeButton.disabled = g.bookmarkButton.disabled = false; scheduleScan(); }
+      if (skipCopy) toast('已喜欢，剪贴板忙，需复制时请点卡片上的复制按钮');
+      else if (!copyTask) toast(`${kind === 'like' ? (desired ? '已喜欢' : '已取消喜欢') : (desired ? '已添加书签' : '已取消书签')} · X 推文状态已更新`);
+    } catch (e) {
+      failCopy?.(e);
+      target.classList.add('reaction-error');
+      updateSocial(g);
+      toast(e.message);
+    }
+    finally { target.removeAttribute('aria-busy'); g.busy = false; g.likeButton.disabled = g.bookmarkButton.disabled = false; scheduleScan(); }
   }
   function imageCopied(g,im){return copied.has(im.url)||!!libraryEntries.get(g.id)?.photos.find(p=>p.url===im.url)?.copiedAt;}
   function libraryVisible(g){const photos=photosOf(g);if(libraryFilter==='all')return true;if(!photos.length)return false;const saved=photos.every(im=>libraryUrls.has(im.url)),done=photos.every(im=>copied.has(im.url)||libraryEntries.get(g.id)?.photos.some(p=>p.url===im.url&&p.copiedAt));return libraryFilter==='unsaved'?!saved:libraryFilter==='saved'?saved:libraryFilter==='uncopied'?!done:done;}
@@ -790,7 +815,9 @@
     message({action:'library-progress',urls}).catch(e=>toast('已复制，收藏库进度未保存：'+e.message));
     if(libraryFilter!=='all')refreshVisibility();
   }
-  async function collect(g, confirmation = Promise.resolve()) {
+  async function collect(g, confirmation) {
+    const automatic = !!confirmation;
+    confirmation ||= Promise.resolve();
     if (collecting) { toast('上一组还在复制，请稍候'); return; }
     const images = photosOf(g).map(im => ({...im})); if (!images.length) { toast('视频不能复制为图片'); return; }
     collecting = true; collectingGroup = g; for (const card of groups.values()) updateCopyState(card); g.copyState.textContent = '正在复制…';
@@ -814,7 +841,7 @@
       if (images.length === 1) toast('已复制 PNG，可到 QQ 粘贴');
     } catch (e) {
       await ready.catch(() => {});
-      if (confirmed || !g.busy) { toast((g.like === true ? '点赞已保留，复制未完成：' : '复制未完成：') + e.message); if (/助手|native|host/i.test(e.message)) helperHelp(); }
+      if (confirmed || !automatic) { toast((g.like === true ? '点赞已保留，复制未完成：' : '复制未完成：') + e.message); if (!automatic && /助手|native|host/i.test(e.message)) helperHelp(); }
     } finally {
       if (job) await message({action: 'batch-abort', jobId: job.jobId}).catch(() => {});
       collecting = false; collectingGroup = null; for (const card of groups.values()) updateCopyState(card);
